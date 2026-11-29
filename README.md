@@ -131,6 +131,29 @@ still parses and has nothing left that `--fix` would rewrite. A new name is
 seldom the old one's length, so run `zig fmt` after: a line it had set in
 columns may need setting again.
 
+A tree written before a deprecation cannot be clean on the day it takes
+zigdep up. `zigdep --update-baseline <paths>` writes `deprecated.baseline`:
+for each file, each deprecated name it uses and how many times. `zigdep
+--check <paths>` then passes over what that holds and fails only on what
+is new, a name a file did not use or more uses of one than it had:
+
+```console
+$ zigdep --update-baseline build.zig src
+zigdep: wrote deprecated.baseline: 98 uses of deprecated names in 31 files
+$ zigdep --check build.zig src
+src/text.zig:12:20: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+src/text.zig:40:22: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+zigdep: src/text.zig: 2 uses of std.mem.indexOfScalar, and deprecated.baseline holds 1
+```
+
+It counts and does not hold lines, so code that moves does not fail the
+check, and every use of the name is shown when there is one too many,
+since no count says which is the new one. Where a file has fewer than the
+baseline holds, `--check` says so and `--update-baseline` takes it down.
+Commit the file: its diff is the debt going down. A file that does not
+parse and an allow comment that suppresses nothing are reported whatever it
+holds.
+
 A use that has to stay says why, on the line above it:
 
 ```zig
@@ -154,7 +177,8 @@ names it is surest of are the ones most likely to be deprecated. `zigdep
 skill` prints what an agent needs: to ask before writing (`zigdep list
 std.Build`, `zigdep explain <name>`), to run zigdep after each change, how
 to read and fix a finding, and what zigdep does not see. `zigdep skill
-<topic>` prints a part (`findings`, `fix`, `allow`, `output`, `build`), and
+<topic>` prints a part (`findings`, `fix`, `allow`, `baseline`, `output`,
+`build`), and
 the tests run every example in it.
 
 ```console

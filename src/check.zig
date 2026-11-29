@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 
 const allow = @import("allow.zig");
+const baseline_zig = @import("baseline.zig");
 const builtins = @import("builtins.zig");
 const deprecated = @import("deprecated.zig");
 const fix_zig = @import("fix.zig");
@@ -25,6 +26,9 @@ pub const Only = struct {
     prefix: ?[]const u8 = null,
     /// What std says is gone by this Zig.
     removed_by: ?std.SemanticVersion = null,
+    /// The baseline, when the run has one: what it holds of a file's
+    /// findings is passed over, after the narrowing above.
+    baseline: ?*baseline_zig.Run = null,
 
     fn takes(only: Only, finding: Finding) bool {
         if (finding.rule() == null) return true;
@@ -80,13 +84,15 @@ pub fn checkSource(gpa: Allocator, path: []const u8, source: [:0]const u8, world
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
 
-    var written: usize = 0;
-    for (try findings(arena_state.allocator(), &tree, world)) |finding| {
-        if (!only.takes(finding)) continue;
-        try out.finding(path, report.location(source, finding.offset), finding);
-        written += 1;
+    const arena = arena_state.allocator();
+
+    var taken: std.ArrayList(Finding) = .empty;
+    for (try findings(arena, &tree, world)) |finding| {
+        if (only.takes(finding)) try taken.append(arena, finding);
     }
-    return written;
+    const kept: []const Finding = if (only.baseline) |baseline| try baseline.take(path, taken.items) else taken.items;
+    for (kept) |finding| try out.finding(path, report.location(source, finding.offset), finding);
+    return kept.len;
 }
 
 /// What `--fix` makes of one file.

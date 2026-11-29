@@ -238,6 +238,23 @@ Allow a use only when the new name cannot be written: the file is built
 with an older Zig too, or the code is generated. "It still compiles" is
 what deprecated means, and is no reason.
 
+### baseline
+
+A tree written before a deprecation has uses that cannot all be fixed
+today. If the project has a `deprecated.baseline`, run `zigdep --check
+<paths>` in place of `zigdep <paths>`: it passes over what the baseline
+holds, a count for each file and name, and reports only what is new. Then:
+
+- A finding under `--check` is yours to fix: you added a use of a
+  deprecated name, or one more of a name the file already used. Every
+  use of that name in the file is shown, since a count cannot say which
+  is the new one; fix the one you wrote, or any of them.
+- Do not run `--update-baseline` to make a finding go away. It is for
+  taking the baseline down after uses were fixed, which `--check` says on
+  stderr when it can be done, and for the day a project first takes
+  zigdep up.
+- `zigdep --fix --check <paths>` rewrites what can be rewritten first.
+
 ### output
 
 `--format json` writes one array, an object a finding: `path`, `line`,

@@ -1,0 +1,310 @@
+//! The baseline: the uses of deprecated names a tree had when it took
+//! zigdep up, so that a check can fail on what is new and pass over what
+//! was there.
+//!
+//! `deprecated.baseline` holds, for each file, each deprecated name it
+//! uses and how many times: counts, not lines, so code that moves does not
+//! fail a check, and the file is short enough to read in review. `zigdep
+//! --check` reports a name's uses in a file only when there are more than
+//! the baseline holds, and says where there are fewer, so that `zigdep
+//! --update-baseline` can take the baseline down to what is left.
+//!
+//! Only deprecated names are held. A file that does not parse, an allow
+//! comment that suppresses nothing and a name that is gone are reported
+//! whatever the baseline says.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
+
+const Finding = @import("report.zig").Finding;
+
+pub const file_name = "deprecated.baseline";
+
+const heading =
+    \\# zigdep's baseline: the uses of deprecated names that were here when it
+    \\# was written, by file and name. `zigdep --check` fails on a use it does
+    \\# not hold; `zigdep --update-baseline` rewrites it. Tab-separated: file,
+    \\# name, uses.
+    \\
+;
+
+/// How many uses of each name a file has.
+const Counts = std.array_hash_map.String(usize);
+
+/// For each file, by its path as zigdep prints it, its counts.
+pub const Baseline = struct {
+    files: std.array_hash_map.String(Counts) = .empty,
+
+    /// Reads a baseline's text. Returns the number, from 1, of the first
+    /// line that is not one of a baseline's, in `bad_line`, with
+    /// `error.BadBaseline`. Allocated with `arena`, and keeps `text`.
+    pub fn parse(arena: Allocator, text: []const u8, bad_line: *usize) (Allocator.Error || error{BadBaseline})!Baseline {
+        var baseline: Baseline = .{};
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        var number: usize = 0;
+        while (lines.next()) |raw| {
+            number += 1;
+            bad_line.* = number;
+            const line = std.mem.trimEnd(u8, raw, "\r");
+            if (line.len == 0 or line[0] == '#') continue;
+            var fields = std.mem.splitScalar(u8, line, '\t');
+            const path = fields.next().?;
+            const item = fields.next() orelse return error.BadBaseline;
+            const count = std.fmt.parseInt(usize, fields.next() orelse return error.BadBaseline, 10) catch return error.BadBaseline;
+            if (fields.next() != null or path.len == 0 or item.len == 0 or count == 0) return error.BadBaseline;
+            try baseline.set(arena, path, item, count);
+        }
+        return baseline;
+    }
+
+    fn set(baseline: *Baseline, arena: Allocator, path: []const u8, item: []const u8, count: usize) Allocator.Error!void {
+        const file = try baseline.files.getOrPut(arena, path);
+        if (!file.found_existing) file.value_ptr.* = .empty;
+        try file.value_ptr.put(arena, item, count);
+    }
+
+    /// How many uses of `item` the baseline holds for the file at `path`.
+    pub fn held(baseline: *const Baseline, path: []const u8, item: []const u8) usize {
+        const file = baseline.files.getPtr(path) orelse return 0;
+        return file.get(item) orelse 0;
+    }
+
+    /// Writes the baseline, files and names in order, so that the same
+    /// tree gives the same bytes.
+    pub fn write(baseline: *const Baseline, arena: Allocator, w: *Writer) (Allocator.Error || Writer.Error)!void {
+        try w.writeAll(heading);
+        const paths = try arena.dupe([]const u8, baseline.files.keys());
+        std.mem.sort([]const u8, paths, {}, lessThan);
+        for (paths) |path| {
+            const file = baseline.files.getPtr(path).?;
+            const items = try arena.dupe([]const u8, file.keys());
+            std.mem.sort([]const u8, items, {}, lessThan);
+            for (items) |item| {
+                const count = file.get(item).?;
+                if (count > 0) try w.print("{s}\t{s}\t{d}\n", .{ path, item, count });
+            }
+        }
+    }
+
+    /// How many uses it holds, of how many names in how many files.
+    pub fn totals(baseline: *const Baseline) struct { uses: usize, entries: usize, files: usize } {
+        var uses: usize = 0;
+        var entries: usize = 0;
+        var files: usize = 0;
+        for (baseline.files.values()) |file| {
+            var any = false;
+            for (file.values()) |count| {
+                if (count == 0) continue;
+                uses += count;
+                entries += 1;
+                any = true;
+            }
+            files += @intFromBool(any);
+        }
+        return .{ .uses = uses, .entries = entries, .files = files };
+    }
+};
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.order(u8, a, b) == .lt;
+}
+
+/// A name a file uses another number of times than the baseline holds.
+pub const Change = struct {
+    path: []const u8,
+    item: []const u8,
+    now: usize,
+    held: usize,
+};
+
+/// A run's dealings with the baseline: what it holds, what the run found,
+/// and what of that is passed over.
+pub const Run = struct {
+    arena: Allocator,
+    mode: Mode,
+    /// What the baseline file holds: nothing, for an update with no file.
+    held: Baseline = .{},
+    /// What this run found in each file it checked.
+    seen: Baseline = .{},
+    /// More uses than held, in the order met.
+    over: std.ArrayList(Change) = .empty,
+
+    pub const Mode = enum {
+        /// Pass over what the baseline holds.
+        check,
+        /// Report no deprecated name: the baseline is being written.
+        update,
+    };
+
+    /// Counts `findings`, a file's, and returns those to report: in an
+    /// update, what is not a deprecated name; in a check, those and the
+    /// uses of each name the file has more of than the baseline holds,
+    /// all of them, since which are the new ones no count can say.
+    pub fn take(run: *Run, path: []const u8, findings: []const Finding) Allocator.Error![]const Finding {
+        const arena = run.arena;
+        const key = try arena.dupe(u8, path);
+        var counts: Counts = .empty;
+        for (findings) |finding| {
+            const item = heldItem(finding) orelse continue;
+            const entry = try counts.getOrPut(arena, item);
+            if (!entry.found_existing) {
+                entry.key_ptr.* = try arena.dupe(u8, item);
+                entry.value_ptr.* = 0;
+            }
+            entry.value_ptr.* += 1;
+        }
+        try run.seen.files.put(arena, key, counts);
+
+        var kept: std.ArrayList(Finding) = .empty;
+        for (findings) |finding| {
+            const item = heldItem(finding) orelse {
+                try kept.append(arena, finding);
+                continue;
+            };
+            if (run.mode == .update) continue;
+            if (counts.get(item).? > run.held.held(path, item)) try kept.append(arena, finding);
+        }
+        if (run.mode == .check) {
+            for (counts.keys(), counts.values()) |item, now| {
+                const was = run.held.held(path, item);
+                if (now > was) try run.over.append(arena, .{ .path = key, .item = item, .now = now, .held = was });
+            }
+        }
+        return kept.items;
+    }
+
+    /// The names with fewer uses than the baseline holds, in the files
+    /// this run checked: what an update would take out. Allocated with
+    /// the run's arena.
+    pub fn fell(run: *const Run) Allocator.Error![]const Change {
+        var changes: std.ArrayList(Change) = .empty;
+        for (run.held.files.keys(), run.held.files.values()) |path, file| {
+            // A file the run did not check is as the baseline left it.
+            const seen = run.seen.files.getPtr(path) orelse continue;
+            for (file.keys(), file.values()) |item, was| {
+                const now = seen.get(item) orelse 0;
+                if (now < was) try changes.append(run.arena, .{ .path = path, .item = item, .now = now, .held = was });
+            }
+        }
+        return changes.items;
+    }
+
+    /// The baseline to write after an update: what this run found in the
+    /// files it checked, and for a file it did not check, what was held.
+    pub fn updated(run: *const Run) Allocator.Error!Baseline {
+        var next: Baseline = .{};
+        for (run.held.files.keys(), run.held.files.values()) |path, file| {
+            if (run.seen.files.contains(path)) continue;
+            try next.files.put(run.arena, path, file);
+        }
+        for (run.seen.files.keys(), run.seen.files.values()) |path, file| {
+            if (file.count() > 0) try next.files.put(run.arena, path, file);
+        }
+        return next;
+    }
+};
+
+/// The name a baseline counts `finding` under, if it is one a baseline
+/// holds: a deprecated name.
+fn heldItem(finding: Finding) ?[]const u8 {
+    if (finding.kind != .deprecated) return null;
+    return finding.item;
+}
+
+fn use(item: []const u8, offset: usize) Finding {
+    return .{ .offset = offset, .kind = .deprecated, .message = item, .item = item };
+}
+
+test "parse and write: the same bytes back, in order whatever order they were in" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bad: usize = 0;
+    const baseline = try Baseline.parse(arena, "src/b.zig\tstd.mem.indexOf\t2\r\n# a comment\n\nsrc/a.zig\tstd.fmt.allocPrint\t7\nsrc/a.zig\t@intFromEnum\t1\n", &bad);
+    try std.testing.expectEqual(2, baseline.held("src/b.zig", "std.mem.indexOf"));
+    try std.testing.expectEqual(0, baseline.held("src/b.zig", "std.mem.find"));
+    try std.testing.expectEqual(0, baseline.held("src/c.zig", "std.mem.indexOf"));
+    const totals = baseline.totals();
+    try std.testing.expectEqual(10, totals.uses);
+    try std.testing.expectEqual(3, totals.entries);
+    try std.testing.expectEqual(2, totals.files);
+
+    var out: Writer.Allocating = .init(arena);
+    try baseline.write(arena, &out.writer);
+    try std.testing.expectEqualStrings(heading ++ "src/a.zig\t@intFromEnum\t1\nsrc/a.zig\tstd.fmt.allocPrint\t7\nsrc/b.zig\tstd.mem.indexOf\t2\n", out.written());
+    const again = try Baseline.parse(arena, out.written(), &bad);
+    var second: Writer.Allocating = .init(arena);
+    try again.write(arena, &second.writer);
+    try std.testing.expectEqualStrings(out.written(), second.written());
+}
+
+test "parse: a line that is not a baseline's is named" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{
+        "# ok\nsrc/a.zig\tstd.mem.indexOf\n",
+        "# ok\nsrc/a.zig std.mem.indexOf 2\n",
+        "# ok\nsrc/a.zig\tstd.mem.indexOf\ttwo\n",
+        "# ok\nsrc/a.zig\tstd.mem.indexOf\t2\textra\n",
+        "# ok\nsrc/a.zig\tstd.mem.indexOf\t0\n",
+        "# ok\n\tstd.mem.indexOf\t1\n",
+    }) |text| {
+        var bad: usize = 0;
+        try std.testing.expectError(error.BadBaseline, Baseline.parse(arena, text, &bad));
+        try std.testing.expectEqual(2, bad);
+    }
+}
+
+test "Run.take: a check passes over what is held, and reports every use of a name there is more of" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bad: usize = 0;
+    var run: Run = .{ .arena = arena, .mode = .check, .held = try Baseline.parse(arena, "a.zig\tstd.old\t2\na.zig\tstd.gone\t3\nb.zig\tstd.old\t1\nc.zig\tstd.old\t4\n", &bad) };
+
+    const allow: Finding = .{ .offset = 9, .kind = .allow, .message = "names no rule" };
+    // As many as held, more than held, one not held at all, and what no
+    // baseline holds.
+    const kept = try run.take("a.zig", &.{ use("std.old", 1), use("std.new", 2), use("std.gone", 3), use("std.gone", 4), use("std.gone", 5), use("std.gone", 6), use("std.old", 7), allow });
+    try std.testing.expectEqual(6, kept.len);
+    try std.testing.expectEqualStrings("std.new", kept[0].item.?);
+    try std.testing.expectEqual(3, kept[1].offset);
+    try std.testing.expectEqual(6, kept[4].offset);
+    try std.testing.expectEqual(.allow, kept[5].kind);
+    try std.testing.expectEqual(2, run.over.items.len);
+    try std.testing.expectEqualStrings("std.new", run.over.items[0].item);
+    try std.testing.expectEqual(1, run.over.items[0].now);
+    try std.testing.expectEqual(0, run.over.items[0].held);
+    try std.testing.expectEqualStrings("std.gone", run.over.items[1].item);
+    try std.testing.expectEqual(4, run.over.items[1].now);
+    try std.testing.expectEqual(3, run.over.items[1].held);
+
+    // A file with none left, and one the run does not check.
+    try std.testing.expectEqual(0, (try run.take("b.zig", &.{})).len);
+    const fell = try run.fell();
+    try std.testing.expectEqual(1, fell.len);
+    try std.testing.expectEqualStrings("b.zig", fell[0].path);
+    try std.testing.expectEqual(0, fell[0].now);
+    try std.testing.expectEqual(1, fell[0].held);
+}
+
+test "Run.take and updated: an update reports no deprecated name, and writes what is there now" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bad: usize = 0;
+    var run: Run = .{ .arena = arena, .mode = .update, .held = try Baseline.parse(arena, "a.zig\tstd.old\t5\nb.zig\tstd.old\t1\nc.zig\tstd.old\t4\n", &bad) };
+    const allow: Finding = .{ .offset = 9, .kind = .allow, .message = "names no rule" };
+    const kept = try run.take("a.zig", &.{ use("std.old", 1), use("std.new", 2), allow, use("std.old", 3) });
+    try std.testing.expectEqual(1, kept.len);
+    try std.testing.expectEqual(.allow, kept[0].kind);
+    _ = try run.take("b.zig", &.{});
+    try std.testing.expectEqual(0, run.over.items.len);
+
+    var out: Writer.Allocating = .init(arena);
+    try (try run.updated()).write(arena, &out.writer);
+    // a.zig as it is now, b.zig gone from it, c.zig, not checked, as held.
+    try std.testing.expectEqualStrings(heading ++ "a.zig\tstd.new\t1\na.zig\tstd.old\t2\nc.zig\tstd.old\t4\n", out.written());
+}

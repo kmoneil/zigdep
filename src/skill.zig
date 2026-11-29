@@ -133,7 +133,7 @@ test "the short guide fits in what an agent is shown of a command's output" {
 test "topics: each by its name, and the names the guide refers to are topics" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
-    try std.testing.expectEqualStrings("findings, fix, allow, output, build", try names(arena_state.allocator()));
+    try std.testing.expectEqualStrings("findings, fix, allow, baseline, output, build", try names(arena_state.allocator()));
     try std.testing.expect(std.mem.startsWith(u8, partOf("fix").?, "### fix\n"));
     try std.testing.expect(std.mem.find(u8, partOf("fix").?, "\n### ") == null);
     try std.testing.expectEqual(null, partOf("nothing"));
