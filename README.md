@@ -142,6 +142,24 @@ reported itself, as `allow`.
 was, 2 on a usage error or a path that could not be read or holds no `.zig`
 file to check.
 
+## For AI agents
+
+A model's knowledge of Zig is older than the Zig it writes for, so the
+names it is surest of are the ones most likely to be deprecated. `zigdep
+skill` prints what an agent needs: to ask before writing (`zigdep list
+std.Build`, `zigdep explain <name>`), to run zigdep after each change, how
+to read and fix a finding, and what zigdep does not see. `zigdep skill
+<topic>` prints a part (`findings`, `fix`, `allow`, `output`, `build`), and
+the tests run every example in it.
+
+```console
+$ zigdep skill --install .claude/skills
+wrote .claude/skills/zigdep/SKILL.md
+```
+
+The file written says when to load the skill and has the agent run `zigdep
+skill`, so it is never older than the zigdep installed.
+
 ## Developing
 
 Zig 0.17.1, no dependencies. `zig build test` runs the tests, `zig fmt

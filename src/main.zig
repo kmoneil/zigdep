@@ -11,6 +11,7 @@ const fix = @import("fix.zig");
 const Index = @import("index.zig").Index;
 const query = @import("query.zig");
 const report = @import("report.zig");
+const skill = @import("skill.zig");
 const walk = @import("walk.zig");
 const World = @import("world.zig").World;
 const zig_env = @import("zig_env.zig");
@@ -21,6 +22,7 @@ const usage =
     \\              [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
     \\       zigdep list [--format text|md|json] [<name>]
     \\       zigdep explain <name>...
+    \\       zigdep skill [<topic>... | --all | --install <dir>]
     \\       zigdep --version | --help
     \\
     \\Checks each file named, and every .zig file under each directory named,
@@ -32,7 +34,13 @@ const usage =
     \\zigdep list std.Build. zigdep explain says what that Zig says of each
     \\name given, std.mem.indexOf or @intFromEnum, and exits 1 if one of them
     \\is deprecated or is not there. Both take --zig-exe and --zig-lib-dir.
-    \\A file or directory named list or explain is checked as ./list.
+    \\A file or directory named list, explain or skill is checked as ./list.
+    \\
+    \\zigdep skill prints what an AI agent needs to work with zigdep: when to
+    \\ask it, how to read and fix a finding, and what it does not see. zigdep
+    \\skill <topic> prints a part of it, --all the whole, and --install <dir>
+    \\writes <dir>/zigdep/SKILL.md, which has the agent run zigdep skill, so
+    \\it is never older than the zigdep installed.
     \\
     \\What is deprecated is read from the standard library of the Zig in use:
     \\the one the zig on the PATH says it has (zig env), unless ZIG_LIB_DIR or
@@ -90,6 +98,7 @@ pub fn main(init: std.process.Init) !u8 {
     const from: From = switch (command) {
         .run => |run| .{ .zig_exe = run.zig_exe, .zig_lib_dir = run.zig_lib_dir },
         .ask => |ask| .{ .zig_exe = ask.zig_exe, .zig_lib_dir = ask.zig_lib_dir },
+        .skill => |what| return printSkill(arena, io, out, what),
         else => return answer(out, command),
     };
 
@@ -326,7 +335,7 @@ fn stdDir(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, options: zig
 /// line cannot be run. Returns the exit status.
 fn answer(out: *Io.Writer, command: Command) !u8 {
     switch (command) {
-        .run, .ask => unreachable,
+        .run, .ask, .skill => unreachable,
         .help => try out.writeAll(usage),
         .version => try out.print("zigdep {s}\n", .{build_options.version}),
         .usage_error => |message| {
@@ -339,10 +348,47 @@ fn answer(out: *Io.Writer, command: Command) !u8 {
     return 0;
 }
 
+/// `zigdep skill`: prints what of the guide was asked for, or installs
+/// the stub that hands over to it. Returns the exit status.
+fn printSkill(arena: std.mem.Allocator, io: Io, out: *Io.Writer, what: Skill) !u8 {
+    switch (what) {
+        .short => for (skill.short) |piece| try out.writeAll(piece),
+        .all => try out.writeAll(skill.text),
+        .topics => |names| for (names, 0..) |name, i| {
+            if (i > 0) try out.writeByte('\n');
+            try out.print("{s}\n", .{std.mem.trimEnd(u8, skill.partOf(name).?, "\n")});
+        },
+        .install => |dir| {
+            const path = skill.install(arena, io, dir) catch |err| switch (err) {
+                error.OutOfMemory, error.Canceled => |e| return e,
+                else => {
+                    std.debug.print("zigdep: {s}: {t}\n", .{ dir, err });
+                    return 2;
+                },
+            };
+            try out.print("wrote {s}\n", .{path});
+        },
+    }
+    try out.flush();
+    return 0;
+}
+
+/// What of the guide `zigdep skill` asks for.
+const Skill = union(enum) {
+    /// The guide with its topics left out.
+    short,
+    all,
+    /// Each a topic the guide has.
+    topics: []const []const u8,
+    /// The directory to write `zigdep/SKILL.md` under.
+    install: []const u8,
+};
+
 /// What the command line asks for.
 const Command = union(enum) {
     run: Run,
     ask: Ask,
+    skill: Skill,
     help,
     version,
     /// Why the command line cannot be run; empty when the usage alone says.
@@ -389,8 +435,28 @@ fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocat
     if (args.len > 0) {
         if (std.mem.eql(u8, args[0], "explain")) return parseAsk(arena, .explain, args[1..]);
         if (std.mem.eql(u8, args[0], "list")) return parseAsk(arena, .list, args[1..]);
+        if (std.mem.eql(u8, args[0], "skill")) return parseSkill(arena, args[1..]);
     }
     return parseRun(arena, args);
+}
+
+/// `zigdep skill`, given what follows that word.
+fn parseSkill(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocator.Error!Command {
+    const takes = "zigdep skill takes topics, --all or --install <dir>, or nothing";
+    if (args.len == 0) return .{ .skill = .short };
+    if (std.mem.eql(u8, args[0], "-h") or std.mem.eql(u8, args[0], "--help")) return .help;
+    if (std.mem.eql(u8, args[0], "--all")) return if (args.len == 1) .{ .skill = .all } else .{ .usage_error = takes };
+    var i: usize = 0;
+    if (optionValue(args, &i, "--install")) |dir| {
+        if (dir.len == 0) return .{ .usage_error = "--install needs a directory, such as .claude/skills" };
+        return if (i + 1 == args.len) .{ .skill = .{ .install = dir } } else .{ .usage_error = takes };
+    }
+    for (args) |name| {
+        if (name.len > 0 and name[0] == '-') return .{ .usage_error = takes };
+        if (skill.partOf(name) == null)
+            return .{ .usage_error = try arena.print("zigdep skill has no topic '{s}'; it has {s}", .{ name, try skill.names(arena) }) };
+    }
+    return .{ .skill = .{ .topics = args } };
 }
 
 /// The command line of a check.
@@ -899,6 +965,58 @@ test "parseArgs: --fix, and --dry-run with it" {
     try std.testing.expectEqualStrings("--dry-run goes with --fix: it shows what --fix would write", (try parseArgs(arena, &.{ "--dry-run", "src" })).usage_error);
 }
 
+test "parseArgs: skill" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const takes = "zigdep skill takes topics, --all or --install <dir>, or nothing";
+
+    try std.testing.expect((try parseArgs(arena, &.{"skill"})).skill == .short);
+    try std.testing.expect((try parseArgs(arena, &.{ "skill", "--all" })).skill == .all);
+    try std.testing.expectEqualStrings(".claude/skills", (try parseArgs(arena, &.{ "skill", "--install", ".claude/skills" })).skill.install);
+    try std.testing.expectEqualStrings("out", (try parseArgs(arena, &.{ "skill", "--install=out" })).skill.install);
+    const topics = (try parseArgs(arena, &.{ "skill", "fix", "allow" })).skill.topics;
+    try std.testing.expectEqual(2, topics.len);
+    try std.testing.expectEqualStrings("allow", topics[1]);
+
+    try std.testing.expectEqualStrings(takes, (try parseArgs(arena, &.{ "skill", "--all", "fix" })).usage_error);
+    try std.testing.expectEqualStrings(takes, (try parseArgs(arena, &.{ "skill", "--install", "a", "b" })).usage_error);
+    try std.testing.expectEqualStrings(takes, (try parseArgs(arena, &.{ "skill", "--everything" })).usage_error);
+    try std.testing.expectEqualStrings("--install needs a directory, such as .claude/skills", (try parseArgs(arena, &.{ "skill", "--install" })).usage_error);
+    try std.testing.expectEqualStrings("zigdep skill has no topic 'fixes'; it has findings, fix, allow, output, build", (try parseArgs(arena, &.{ "skill", "fixes" })).usage_error);
+    try std.testing.expectEqualStrings("skill", (try parseArgs(arena, &.{ "src", "skill" })).run.paths[1]);
+}
+
+test "zigdep skill prints the guide, a topic, or the whole" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // No standard library is read for it: no zig is asked.
+    const short = try runAsGiven(gpa, io, tmp.dir, &.{"skill"});
+    defer short.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, short.term);
+    try std.testing.expectEqualStrings(skill.short[0] ++ skill.short[1], short.stdout);
+
+    const topic = try runAsGiven(gpa, io, tmp.dir, &.{ "skill", "allow", "output" });
+    defer topic.deinit(gpa);
+    try std.testing.expect(std.mem.startsWith(u8, topic.stdout, "### allow\n"));
+    try std.testing.expect(std.mem.find(u8, topic.stdout, "\n\n### output\n") != null);
+    try std.testing.expect(std.mem.find(u8, topic.stdout, "### build") == null);
+
+    const all = try runAsGiven(gpa, io, tmp.dir, &.{ "skill", "--all" });
+    defer all.deinit(gpa);
+    try std.testing.expectEqualStrings(skill.text, all.stdout);
+
+    const installed = try runAsGiven(gpa, io, tmp.dir, &.{ "skill", "--install", "skills" });
+    defer installed.deinit(gpa);
+    try std.testing.expectEqualStrings("wrote skills" ++ Io.Dir.path.sep_str ++ "zigdep" ++ Io.Dir.path.sep_str ++ "SKILL.md\n", installed.stdout);
+    const stub = try tmp.dir.readFileAlloc(io, "skills/zigdep/SKILL.md", gpa, .limited(1 << 16));
+    defer gpa.free(stub);
+    try std.testing.expectEqualStrings(skill.stub, stub);
+}
+
 test "parseArgs: explain and list" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
@@ -1000,6 +1118,7 @@ test {
     _ = @import("markers.zig");
     _ = @import("query.zig");
     _ = @import("report.zig");
+    _ = @import("skill.zig");
     _ = @import("walk.zig");
     _ = @import("world.zig");
     _ = @import("zig_env.zig");
