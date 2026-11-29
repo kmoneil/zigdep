@@ -124,11 +124,9 @@ src/text.zig:31:13: deprecated: std.mem.copyForwards: use @memmove instead
 zigdep: rewrote 212 uses in 40 files, left 3 (reached through a value 2, no replacement named 1)
 ```
 
-Left for a person: a replacement that is another declaration, a call
-whose first argument would have to be evaluated at another time (`F(make(),
-x)` to `make().m(x)` is left), a member reached through a value, a builtin
-function (`zig fmt` rewrites two of the three), and a use under an allow
-comment. A file is written whole or not at all, and only if what it becomes
+Left for a person: a replacement that is another declaration, a member
+reached through a value, a builtin function (`zig fmt` rewrites two of the
+three), and a use under an allow comment. A file is written whole or not at all, and only if what it becomes
 still parses and has nothing left that `--fix` would rewrite. A new name is
 seldom the old one's length, so run `zig fmt` after: a line it had set in
 columns may need setting again.

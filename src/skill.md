@@ -196,8 +196,7 @@ what the code does:
   `std.mem.copyForwards` says "use @memmove instead", and `@memmove`
   takes two slices of one length and no type.
 - **not a rename**: the replacement is another declaration, or the use is
-  not one `--fix` can turn about: the old function kept in a `const`, or
-  called with a first argument that is itself a call. Read both
+  not a plain call of it: the old function kept in a `const`. Read both
   declarations before changing the call: `zigdep explain <name>` says
   where the old one is, and its body often shows the new call.
 - **reached through a value**: the type was worked out, not looked up.

@@ -12,7 +12,8 @@ pub fn sameArguments(buf: []u8, text: []const u8) ![]u8 {
 }
 
 /// One that passes them on to a method of its first: the call is turned
-/// about, and what is after the first argument stays as written.
+/// about, and what is after the first argument stays as written. The
+/// first argument may itself be a call: it is still made once, and first.
 pub fn method(self: *Self, gpa: std.mem.Allocator, text: []const u8) ![]u8 {
     const a = try gpa.print("{s}", .{text});
     defer gpa.free(a);
@@ -24,15 +25,19 @@ pub fn method(self: *Self, gpa: std.mem.Allocator, text: []const u8) ![]u8 {
     );
 }
 
-/// Left: a first argument that is a call would be called at another
-/// time, or twice, and a function kept in a name is not a call.
-pub fn left(self: *Self, text: []const u8) ![]u8 {
+pub fn called(self: *Self, text: []const u8) ![]u8 {
+    return self.arena.allocator().print("{?d}", .{std.mem.find(u8, text, "x")});
+}
+
+/// Left: a first argument that would need parentheses to have a method
+/// called on it, and a function kept in a name, which is no call.
+pub fn left(self: *Self, other: ?std.mem.Allocator, text: []const u8) ![]u8 {
     const print = std.fmt.allocPrint;
     _ = &print;
-    return std.fmt.allocPrint(self.arena.allocator(), "{s}", .{text});
+    return std.fmt.allocPrint(other orelse self.gpa, "{s}", .{text});
 }
 
 // error
 //
-// :30:27: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
-// :32:20: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
+// :35:27: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
+// :37:20: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print

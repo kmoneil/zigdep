@@ -486,10 +486,10 @@ const Walker = struct {
     /// parameters on to the method `method` of its first:
     /// `std.fmt.allocPrint(gpa, f, args)` to `gpa.print(f, args)`. Made
     /// only for a call of the function by the path `path`, whose first
-    /// argument is a name or a path of names: nothing then runs in
-    /// another order, and it needs no parentheses to have a method
-    /// called on it. What the call is made of after that argument stays
-    /// as it is written.
+    /// argument can have a method called on it as it is written, with no
+    /// parentheses to add: a name, a field, a call, what `.*` or `.?`
+    /// gives. It is evaluated once and first either way. What the call
+    /// is made of after that argument stays as it is written.
     fn rewriteCall(w: *Walker, path: Path, said: usize, site: Node.Index, method: []const u8) Index.Error!?Finding.Fix {
         const tree = w.tree;
         if (said + 1 != path.decls.len) return null;
@@ -497,14 +497,9 @@ const Walker = struct {
         const call = tree.fullCall(&buffer, site) orelse return null;
         if (call.ast.params.len == 0) return null;
         const first = call.ast.params[0];
-        if (!plainValue(tree, first)) return null;
-        // A deprecated name in it is rewritten first, and this call the
-        // next time round.
-        if (try w.resolved(first)) |named| {
-            for (named.decls[named.bound..]) |id| {
-                if (try w.world.deprecation(id) != null) return null;
-            }
-        }
+        // A rewrite inside it is made the next time round, in what this
+        // one gives.
+        if (!takesMethod(tree, first)) return null;
         const start = tree.tokenStart(tree.firstToken(call.ast.fn_expr));
         const text = try w.arena.print("{s}.{s}(", .{ tree.getNodeSource(first), method });
         if (call.ast.params.len == 1) return .{ .start = start, .end = tree.tokenStart(tree.lastToken(site)), .text = text };
@@ -533,12 +528,18 @@ const Walker = struct {
         return first - 2;
     }
 
-    /// Whether `node` is a name, or names joined by dots.
-    fn plainValue(tree: *const Ast, node: Node.Index) bool {
+    /// Whether a method can be called on `node` as it is written: it binds
+    /// as tightly as the `.` that would follow it.
+    fn takesMethod(tree: *const Ast, node: Node.Index) bool {
         var at = node;
         while (true) switch (tree.nodeTag(at)) {
-            .identifier => return true,
-            .field_access => at = tree.nodeData(at).node_and_token[0],
+            .identifier, .grouped_expression => return true,
+            .field_access, .unwrap_optional => at = tree.nodeData(at).node_and_token[0],
+            .deref => at = tree.nodeData(at).node,
+            .call, .call_comma, .call_one, .call_one_comma => {
+                var buffer: [1]Node.Index = undefined;
+                at = tree.fullCall(&buffer, at).?.ast.fn_expr;
+            },
             else => return false,
         };
     }

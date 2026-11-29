@@ -12,7 +12,8 @@ pub fn sameArguments(buf: []u8, text: []const u8) ![]u8 {
 }
 
 /// One that passes them on to a method of its first: the call is turned
-/// about, and what is after the first argument stays as written.
+/// about, and what is after the first argument stays as written. The
+/// first argument may itself be a call: it is still made once, and first.
 pub fn method(self: *Self, gpa: std.mem.Allocator, text: []const u8) ![]u8 {
     const a = try std.fmt.allocPrint(gpa, "{s}", .{text});
     defer gpa.free(a);
@@ -25,20 +26,26 @@ pub fn method(self: *Self, gpa: std.mem.Allocator, text: []const u8) ![]u8 {
     );
 }
 
-/// Left: a first argument that is a call would be called at another
-/// time, or twice, and a function kept in a name is not a call.
-pub fn left(self: *Self, text: []const u8) ![]u8 {
+pub fn called(self: *Self, text: []const u8) ![]u8 {
+    return std.fmt.allocPrint(self.arena.allocator(), "{?d}", .{std.mem.indexOf(u8, text, "x")});
+}
+
+/// Left: a first argument that would need parentheses to have a method
+/// called on it, and a function kept in a name, which is no call.
+pub fn left(self: *Self, other: ?std.mem.Allocator, text: []const u8) ![]u8 {
     const print = std.fmt.allocPrint;
     _ = &print;
-    return std.fmt.allocPrint(self.arena.allocator(), "{s}", .{text});
+    return std.fmt.allocPrint(other orelse self.gpa, "{s}", .{text});
 }
 
 // error
 //
 // :11:20: error: deprecated: std.fmt.bufPrint, use std.mem.print
-// :17:27: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
-// :19:23: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
-// :19:61: error: deprecated: std.mem.indexOf, use std.mem.find
-// :21:20: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
-// :31:27: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
-// :33:20: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
+// :18:27: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
+// :20:23: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
+// :20:61: error: deprecated: std.mem.indexOf, use std.mem.find
+// :22:20: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
+// :30:20: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
+// :30:73: error: deprecated: std.mem.indexOf, use std.mem.find
+// :36:27: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
+// :38:20: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
