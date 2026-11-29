@@ -1,0 +1,68 @@
+# What zigdep writes
+
+Reports go to stdout, in one of three forms, the same reports in the same
+order in each: by file, and within a file by where they are. `--summary`
+adds one line on stderr in every form:
+
+```
+zigdep: checked 12 files against Zig 0.17.1 (/usr/lib/zig/std), 3 findings (deprecated 2, allow 1)
+```
+
+The Zig is the one whose standard library was read. A clean run against
+another Zig than the one that builds the code says nothing about the code,
+so the line names it. A standard library named by `--zig-lib-dir` or
+`ZIG_LIB_DIR` has no version to give, and the line says `against the std in
+<dir>`.
+
+## Text
+
+The default. A line a report, and a second when there is a hint:
+
+```
+src/text.zig:12:20: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+build.zig:9:26: deprecated: std.builtin.OptimizeMode, use std.lang.Optimize
+    hint: to be removed after 0.18.0
+```
+
+`path:line:column`, lines and columns from 1 and a column a byte, then what
+the report is of: a rule (`deprecated`, `removed`), `allow` for an allow
+comment that suppresses nothing, or `error` for a file that does not parse.
+
+## GitHub
+
+`--format github` writes each report as a GitHub Actions workflow command,
+which annotates the line in a pull request's diff:
+
+```
+::error file=build.zig,line=9,col=26,title=zigdep deprecated::std.builtin.OptimizeMode, use std.lang.Optimize. hint: to be removed after 0.18.0
+```
+
+## JSON
+
+`--format json` writes one array, an object a report, and `[]` when there
+is nothing to report. Every object has every field; one that does not apply
+is `null`.
+
+- `path`: the file, as zigdep was given it or found it.
+- `line`, `column`: from 1; a column is a byte.
+- `rule`: `deprecated`, `removed`, `allow` or `error`.
+- `item`: the name used, written out from its module: `std.mem.indexOf`,
+  whatever the file calls `std.mem`. `null` for `allow` and `error`.
+- `replacement`: what to write in its place when the standard library says:
+  a path (`std.mem.find`), or its words when it names more than one thing.
+- `removal`: when the standard library says the name goes, or `null`.
+  - `when`: `in` or `after`. `in` 0.18.0 is gone in 0.18.0; `after` 0.18.0
+    is still there in 0.18.0.
+  - `version`: as the standard library writes it: `0.18.0`.
+- `since`: the Zig version that deprecated the name. Always `null` for now.
+- `confidence`: `exact` when every name in the path was looked up in the
+  standard library read; `inferred` when the type of a value on the way was
+  worked out from the file. `null` for `allow` and `error`.
+- `message`: the report's text, as the text form has it after the rule.
+- `hint`: the second line of the text form, or `null`.
+
+```json
+[
+{"path":"build.zig","line":9,"column":26,"rule":"deprecated","item":"std.builtin.OptimizeMode","replacement":"std.lang.Optimize","removal":{"when":"after","version":"0.18.0"},"since":null,"confidence":"exact","message":"std.builtin.OptimizeMode, use std.lang.Optimize","hint":"to be removed after 0.18.0"}
+]
+```

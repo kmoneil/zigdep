@@ -129,7 +129,7 @@ fn reportsAsExpected(arena: Allocator, path: []const u8, source: [:0]const u8, w
         for (tree.errors) |parse_error| try report.writeParseError(&out.writer, "", tree, parse_error);
     } else for (try check.findings(arena, &tree, world)) |finding| {
         const loc = report.location(source, finding.offset);
-        try out.writer.print(":{d}:{d}: error: {t}: {s}\n", .{ loc.line + 1, loc.column + 1, finding.rule, finding.message });
+        try out.writer.print(":{d}:{d}: error: {t}: {s}\n", .{ loc.line + 1, loc.column + 1, finding.kind, finding.message });
     }
     if (std.mem.eql(u8, expected, out.written())) return expected;
     // `-Dupdate`: only a case whose findings moved or changed their words,

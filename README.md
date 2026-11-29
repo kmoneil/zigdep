@@ -25,14 +25,37 @@ standard library marks deprecated, and the same for the compiler's
 the Zig in use, so it is true for the compiler that builds the code.
 Nothing is matched by name: `allocator.dupe` is not `std.Build.dupe`.
 
-Not yet: a method or field reached through a value (`b.lazyDependency`),
-deprecated builtin functions, names that are gone, `--fix`, and the output
-formats.
+A deprecated method or field reached through a value is reported when the
+file says what the value is:
+
+```console
+$ zigdep build.zig
+build.zig:31:11: deprecated: std.Build.lazyDependency (b is a std.Build), use std.Build.dependencyLazy
+build.zig:44:9: deprecated: std.Build.Step.Run.addDirectoryArg (run is a std.Build.Step.Run), use std.Build.Step.Run.addDirectoryArg2
+```
+
+The type is read from a parameter's type or an annotation, from an
+initializer that names it (`T{ ... }`, `@as(T, ...)`, `T.init(...)`), from
+the return type of the function called (`b.addRunArtifact(exe)`), from a
+field's type, and from what an `if` or a `while` captures. A value whose
+type would take running code to know (an `anytype`, what a `for` captures,
+the result of a generic's method) is not reported, and neither is a type
+from another file of the project.
+
+The builtin functions the language deprecates are reported too
+(`@intFromEnum`, use `@backingInt` or `@bitCast`), with a hint for those
+`zig fmt` rewrites on its own.
+
+Not yet: names that are gone, and `--fix`.
 
 ## Usage
 
 ```
-zigdep [--exclude <path>]... [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
+zigdep [--exclude <path>]... [--format <format>] [--summary]
+       [--only <name>] [--removed-by <version>]
+       [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
+zigdep list [--format text|md|json] [<name>]
+zigdep explain <name>...
 zigdep --version | --help
 ```
 
@@ -42,6 +65,56 @@ files, skipping hidden files and directories, `zig-out` and `zig-pkg`.
 The standard library read is the one the `zig` on the PATH says it has
 (`zig env`). `--zig-exe` asks another zig; `--zig-lib-dir`, or `ZIG_LIB_DIR`
 in the environment, names the directory that holds `std/` and asks none.
+
+`--format github` writes the reports as GitHub Actions annotations, and
+`--format json` as one array; [docs/output.md](docs/output.md) lists its
+fields. `--summary` adds a line on stderr: how many files were checked,
+against which Zig, and what was reported.
+
+On a large tree, `--only std.mem` reports only uses of that name and of
+what is under it, and `--removed-by 0.18.0` only uses of what the standard
+library says is gone by that Zig, so the work can be taken a part at a
+time.
+
+Before writing code, `zigdep list` prints every name the Zig in use
+deprecates with what to write in its place, a line each (245 for Zig
+0.17.1), and `zigdep list std.Build` only those under one name: short
+enough to hand a model as context. `--format md` and `--format json` give
+the same as a table and as an array.
+
+```console
+$ zigdep list std.Build.Step.Run
+std.Build.Step.Run.StdIo.zig_test -> std.Build.Step.Run.StdIo.protocol
+std.Build.Step.Run.addArtifactArg -> std.Build.Step.Run.addArtifactArg2
+std.Build.Step.Run.addDecoratedDirectoryArg -> std.Build.Step.Run.addDirectoryArg2
+(twelve more)
+$ zigdep explain std.builtin.OptimizeMode @intFromEnum std.mem.find
+std.builtin.OptimizeMode: deprecated in Zig 0.17.1
+  use: std.lang.Optimize
+  removal: to be removed after 0.18.0
+  declared: /usr/lib/zig/std/lang.zig:109
+  doc:
+    Deprecated, to be removed after 0.18.0
+@intFromEnum: deprecated in Zig 0.17.1
+  use: @backingInt or @bitCast
+  zig fmt: rewrites it to @backingInt
+std.mem.find: not deprecated in Zig 0.17.1
+```
+
+`zigdep explain` exits 1 if a name it was given is deprecated, gone or not
+there, and 0 if every one is a name to write.
+
+A use that has to stay says why, on the line above it:
+
+```zig
+// zigdep: allow deprecated this file is also built with 0.16
+const at = std.mem.indexOfScalar(u8, text, ' ');
+```
+
+The reason is required, and may run on over the comment lines that follow.
+An allow comment that suppresses nothing (the use is gone, it gives no
+reason, it names no rule, or it sits at the end of a line of code) is
+reported itself, as `allow`.
 
 **Exit status:** 0 if nothing was reported, 1 if a finding or parse error
 was, 2 on a usage error or a path that could not be read or holds no `.zig`

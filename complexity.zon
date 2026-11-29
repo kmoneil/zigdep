@@ -14,9 +14,10 @@
         "src/check.zig",
         "src/children.zig",
     },
-    // What runs no check: the build, the case corpus's runner and the
-    // golden list's writer.
-    .cold = .{ "build.zig", "src/cases.zig", "src/golden.zig" },
+    // What runs no check: the build, the case corpus's runner, the test
+    // that holds docs/output.md to the output, and the golden list's
+    // writer.
+    .cold = .{ "build.zig", "src/cases.zig", "src/docs.zig", "src/golden.zig" },
     // The case corpus: code read by the tests as data.
     .exclude = .{"test/cases"},
 }

@@ -85,6 +85,9 @@ pub const File = struct {
     path: []const u8,
     tree: Ast,
     root: ContainerId,
+    /// A file being checked, not one of the source's: its tree is the
+    /// caller's, and the files it imports are not read.
+    borrowed: bool = false,
 };
 
 const NodeKey = struct { file: FileId, node: Node.Index };
@@ -104,6 +107,8 @@ pub const Index = struct {
     decls: std.ArrayList(*Decl) = .empty,
     /// What each declaration asked about leads to.
     leads: std.AutoHashMapUnmanaged(DeclId, ?ContainerId) = .empty,
+    /// The type of each declaration asked about.
+    types: std.AutoHashMapUnmanaged(DeclId, ?ContainerId) = .empty,
     /// The modules a file can import by name: `std`, `builtin`.
     modules: std.StringHashMapUnmanaged(ContainerId) = .empty,
     /// Files that are in no directory, by the path they are given: the
@@ -120,9 +125,51 @@ pub const Index = struct {
 
     pub fn deinit(index: *Index) void {
         const gpa = index.arena_state.child_allocator;
-        for (index.files.items) |f| f.tree.deinit(gpa);
+        for (index.files.items) |f| {
+            if (!f.borrowed) f.tree.deinit(gpa);
+        }
         index.arena_state.deinit();
         index.* = undefined;
+    }
+
+    /// Takes in a file that is being checked, so that what it declares can
+    /// be asked about as std's is: its names lead to the modules it
+    /// imports, and its own containers have members. `tree` must have no
+    /// parse errors, and must stay as it is until `close`. The files it
+    /// imports by path are not read: only modules.
+    pub fn open(index: *Index, tree: *const Ast) Error!ContainerId {
+        const arena = index.arena_state.allocator();
+        const id: FileId = @fromBackingInt(@intCast(index.files.items.len));
+        const made = try arena.create(File);
+        made.* = .{ .path = "<checked>", .tree = tree.*, .root = undefined, .borrowed = true };
+        try index.files.append(arena, made);
+        made.root = try index.containerAt(id, .root, null);
+        return made.root;
+    }
+
+    /// Ends `open`: nothing of the file whose root is `root` may be asked
+    /// about after.
+    pub fn close(index: *Index, root: ContainerId) void {
+        const f = index.files.items[@backingInt(index.container(root).file)];
+        std.debug.assert(f.borrowed);
+        f.tree = undefined;
+    }
+
+    /// The container declared at `node`, written inside `parent`.
+    pub fn nested(index: *Index, parent: ContainerId, node: Node.Index) Error!ContainerId {
+        return index.containerAt(index.container(parent).file, node, parent);
+    }
+
+    /// The text of the file at `path`, read and parsed as any file of the
+    /// index is. Null if it is not there, or does not parse.
+    pub fn sourceText(index: *Index, path: []const u8) Error!?[]const u8 {
+        const id = try index.file(path) orelse return null;
+        return index.files.items[@backingInt(id)].tree.source;
+    }
+
+    /// Whether `a` and `b` are written in the same file.
+    pub fn sameFile(index: *const Index, a: ContainerId, b: ContainerId) bool {
+        return index.container(a).file == index.container(b).file;
     }
 
     /// Makes the file at `path` the module `name`, what `@import(name)`
@@ -226,6 +273,29 @@ pub const Index = struct {
         };
         try index.leads.put(arena, id, found);
         return found;
+    }
+
+    /// The container that is the type of `id`, pointers, optionals and
+    /// error unions aside, read from the type written for it: a field's
+    /// type, a `const`'s or `var`'s annotation, and for a function the type
+    /// a call of it returns. Null when none is written, or it is not a
+    /// container the index can find: a slice, an `anytype`, a parameter.
+    pub fn typeOf(index: *Index, id: DeclId) Error!?ContainerId {
+        if (index.types.get(id)) |known| return known;
+        const d = index.decl(id).*;
+        const found: ?ContainerId = if (writtenType(index.treeOf(d.container), d)) |type_node|
+            try index.typeAt(d.container, type_node)
+        else
+            null;
+        try index.types.put(index.arena_state.allocator(), id, found);
+        return found;
+    }
+
+    /// The container the type expression `node`, written in `scope`, is,
+    /// pointers, optionals and error unions aside.
+    pub fn typeAt(index: *Index, scope: ContainerId, node: Node.Index) Error!?ContainerId {
+        const inner = peel(index.treeOf(scope), node) orelse return null;
+        return index.valueContainer(scope, inner, 0);
     }
 
     /// The declaration `id` is another name for, when its initializer is a
@@ -345,8 +415,11 @@ pub const Index = struct {
     fn imported(index: *Index, scope: ContainerId, name: []const u8) Error!?ContainerId {
         if (index.modules.get(name)) |root| return root;
         if (!std.mem.endsWith(u8, name, ".zig")) return null;
+        const in = index.files.items[@backingInt(index.container(scope).file)];
+        // Its path is not one of the source's, to read a file beside.
+        if (in.borrowed) return null;
         const arena = index.arena_state.allocator();
-        const from = index.files.items[@backingInt(index.container(scope).file)].path;
+        const from = in.path;
         const path = try Io.Dir.path.resolveAlloc(arena, &.{ Io.Dir.path.dirname(from) orelse ".", name });
         const id = try index.file(path) orelse return null;
         return index.files.items[@backingInt(id)].root;
@@ -445,6 +518,42 @@ pub const Index = struct {
         return id;
     }
 };
+
+/// The type expression written for `d`: a field's type, an annotation, a
+/// function's return type.
+fn writtenType(tree: *const Ast, d: Decl) ?Node.Index {
+    switch (d.kind) {
+        .field => {
+            var field = tree.fullContainerField(d.node).?;
+            // An enum's tag: what parses as its type is its name.
+            if (field.ast.tuple_like) field.convertToNonTupleLike(tree);
+            return field.ast.type_expr.unwrap();
+        },
+        .constant, .variable => return tree.fullVarDecl(d.node).?.ast.type_node.unwrap(),
+        .function => {
+            var buffer: [1]Node.Index = undefined;
+            return tree.fullFnProto(&buffer, d.node).?.ast.return_type.unwrap();
+        },
+    }
+}
+
+/// The type expression `node` without the `*`, `?` and `E!` around it: what
+/// `.*`, `.?`, `try` and a method call see through. Null for a slice, a
+/// many-item pointer and anything else that is not one value of the type.
+pub fn peel(tree: *const Ast, node: Node.Index) ?Node.Index {
+    var at = node;
+    while (true) switch (tree.nodeTag(at)) {
+        .optional_type => at = tree.nodeData(at).node,
+        .error_union => at = tree.nodeData(at).node_and_node[1],
+        .grouped_expression => at = tree.nodeData(at).node_and_token[0],
+        .ptr_type_aligned, .ptr_type_sentinel, .ptr_type, .ptr_type_bit_range => {
+            const pointer = tree.fullPtrType(at).?;
+            if (pointer.size != .one) return null;
+            at = pointer.ast.child_type;
+        },
+        else => return at,
+    };
+}
 
 /// The body of the function declared at `node`, if it is declared to
 /// return `type`.
@@ -846,4 +955,139 @@ test "the real std: every container a pub name leads to can be listed" {
     try std.testing.expectEqual(0, index.unparsed);
     try std.testing.expect(index.files.items.len > 300);
     try std.testing.expect(pub_decls > 20_000);
+}
+
+/// A small std with values in it: fields, annotations and return types.
+const typed_fixture = [_]Source.MemoryFile{
+    .{ .path = "std.zig", .text =
+    \\pub const Build = @import("Build.zig");
+    \\pub const mem = @import("mem.zig");
+    \\
+    },
+    .{ .path = "Build.zig", .text =
+    \\const std = @import("std");
+    \\const Build = @This();
+    \\pub const Step = struct {
+    \\    owner: *Build,
+    \\    kind: Kind,
+    \\    pub const Kind = enum { run, other };
+    \\    pub const Run = struct {
+    \\        step: Step,
+    \\        args: []const *Run,
+    \\        pub fn create(owner: *Build) *Run {
+    \\            return owner.addRun();
+    \\        }
+    \\    };
+    \\};
+    \\allocator: std.mem.Allocator,
+    \\parent: ?*const Build,
+    \\pub var first: ?*Build = null;
+    \\pub const unsaid = first;
+    \\pub fn addRun(b: *Build) *Step.Run {
+    \\    return b.addRun();
+    \\}
+    \\pub fn tryRun(b: *Build) error{Bad}!?*Step.Run {
+    \\    return b.addRun();
+    \\}
+    \\pub fn name(b: *Build) []const u8 {
+    \\    return b.name();
+    \\}
+    \\pub fn Maker(comptime T: type) type {
+    \\    return struct {
+    \\        pub fn make() T {}
+    \\    };
+    \\}
+    \\
+    },
+    .{ .path = "mem.zig", .text =
+    \\pub const Allocator = struct {
+    \\    pub fn dupe() void {}
+    \\};
+    \\
+    },
+};
+
+/// The type of the declaration `path` names from `root`, each name a
+/// member of what the one before leads to.
+fn typeOfPath(index: *Index, root: ContainerId, path: []const u8) !?ContainerId {
+    var at = root;
+    var names = std.mem.splitScalar(u8, path, '.');
+    while (names.next()) |name| {
+        const found = index.member(at, name).?;
+        if (names.peek() == null) return index.typeOf(found);
+        at = (try index.leadsTo(found)).?;
+    }
+    unreachable;
+}
+
+test "typeOf: a field's type, an annotation and a return type, with `*`, `?` and `E!` off" {
+    var index: Index = .init(std.testing.allocator, .{ .memory = &typed_fixture });
+    defer index.deinit();
+    const root = (try index.addModule("std", "std.zig")).?;
+    const build = (try index.leadsTo(index.member(root, "Build").?)).?;
+    const step = (try index.leadsTo(index.member(build, "Step").?)).?;
+    const run = (try index.leadsTo(index.member(step, "Run").?)).?;
+    const allocator = (try index.leadsTo(index.member((try index.leadsTo(index.member(root, "mem").?)).?, "Allocator").?)).?;
+
+    try std.testing.expectEqual(allocator, (try typeOfPath(&index, root, "Build.allocator")).?);
+    try std.testing.expectEqual(build, (try typeOfPath(&index, root, "Build.parent")).?);
+    try std.testing.expectEqual(build, (try typeOfPath(&index, root, "Build.first")).?);
+    try std.testing.expectEqual(build, (try typeOfPath(&index, root, "Build.Step.owner")).?);
+    try std.testing.expectEqual(step, (try typeOfPath(&index, root, "Build.Step.Run.step")).?);
+    try std.testing.expectEqual(run, (try typeOfPath(&index, root, "Build.addRun")).?);
+    try std.testing.expectEqual(run, (try typeOfPath(&index, root, "Build.tryRun")).?);
+    try std.testing.expectEqual(run, (try typeOfPath(&index, root, "Build.Step.Run.create")).?);
+    // An enum is a container too, and its tags have no type written.
+    const kind = (try typeOfPath(&index, root, "Build.Step.kind")).?;
+    try std.testing.expectEqual((try index.leadsTo(index.member(step, "Kind").?)).?, kind);
+    try std.testing.expectEqual(null, try index.typeOf(index.member(kind, "run").?));
+
+    // A slice is not one value of its element's type, an initializer is
+    // not read, and a generic's parameter is not followed.
+    try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.name"));
+    try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.Step.Run.args"));
+    try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.unsaid"));
+    try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.Maker.make"));
+    // A namespace is no value.
+    try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.Step"));
+}
+
+test "open: a checked file's names lead into std, and the files beside it are not read" {
+    const gpa = std.testing.allocator;
+    var index: Index = .init(gpa, .{ .memory = &typed_fixture });
+    defer index.deinit();
+    const root = (try index.addModule("std", "std.zig")).?;
+    const build = (try index.leadsTo(index.member(root, "Build").?)).?;
+
+    var tree = try Ast.parse(gpa,
+        \\const std = @import("std");
+        \\// Not std's mem.zig, whatever this file's path is.
+        \\const mem = @import("mem.zig");
+        \\const Self = @This();
+        \\b: *std.Build,
+        \\next: ?*Self,
+        \\pub const Inner = struct {
+        \\    outer: *Self,
+        \\    run: std.Build.Step.Run,
+        \\};
+        \\fn make(b: *std.Build) !*std.Build.Step.Run {
+        \\    return b.addRun();
+        \\}
+        \\
+    , .{});
+    defer tree.deinit(gpa);
+    const file = try index.open(&tree);
+    defer index.close(file);
+
+    try std.testing.expectEqual(root, (try index.leadsTo(index.member(file, "std").?)).?);
+    try std.testing.expectEqual(null, try index.leadsTo(index.member(file, "mem").?));
+    try std.testing.expectEqual(build, (try index.typeOf(index.member(file, "b").?)).?);
+    try std.testing.expectEqual(file, (try index.typeOf(index.member(file, "next").?)).?);
+    const inner = (try index.leadsTo(index.member(file, "Inner").?)).?;
+    try std.testing.expect(index.sameFile(inner, file));
+    try std.testing.expect(!index.sameFile(inner, build));
+    try std.testing.expectEqual(file, (try index.typeOf(index.member(inner, "outer").?)).?);
+    const run = (try index.typeOf(index.member(inner, "run").?)).?;
+    try std.testing.expectEqual(run, (try index.typeOf(index.member(file, "make").?)).?);
+    try std.testing.expectEqual(run, (try typeOfPath(&index, root, "Build.addRun")).?);
 }

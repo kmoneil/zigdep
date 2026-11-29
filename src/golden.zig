@@ -10,6 +10,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
+const builtins = @import("builtins.zig");
 const catalog = @import("catalog.zig");
 const index_zig = @import("index.zig");
 const Index = index_zig.Index;
@@ -96,6 +97,15 @@ fn render(arena: Allocator, io: Io, dir: Io.Dir, version: []const u8, w: *Io.Wri
         counts.get(.deprecated), counts.get(.tombstone), counts.get(.usage), counts.get(.foreign),
     });
     for (entries) |entry| try catalog.writeEntry(w, entry);
+
+    // What no doc comment says: the builtin functions.
+    const known = try builtins.Known.read(&index, @import("check.zig").parseVersion(version));
+    try w.writeAll("# The builtin functions this Zig deprecates, of those in src/builtins.zig:\n");
+    try w.writeAll("# name, what to use, what zig fmt rewrites it to.\n");
+    for (builtins.table, known.held) |row, held| {
+        const fmt_rewrites = (held orelse continue).fmt;
+        try w.print("{s}\tdeprecated\t{s}\t{s}\n", .{ row.name, row.use, if (fmt_rewrites) row.fmt.? else "-" });
+    }
 
     const all = try mentions(arena, io, dir);
     var unreached: usize = 0;

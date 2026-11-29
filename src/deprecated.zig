@@ -18,6 +18,26 @@
 //! One finding for a path, however many deprecated names it passes
 //! through, at the first of them. A name bound to a deprecated declaration
 //! is reported once, where it is bound, not at each use.
+//!
+//! The other way to a deprecated name is through a value:
+//! `b.lazyDependency(...)`, where `b` is a `*std.Build`. There the name is
+//! looked up in the container that is the value's type, and the type is
+//! read from what the file writes, each step one the index can check:
+//!
+//! - a parameter's type, and a `const`'s or `var`'s annotation;
+//! - an initializer that says its type: `T{ ... }`, `@as(T, ...)`, and a
+//!   call of a function whose return type is written, `T.init(...)` and
+//!   `b.addRunArtifact(exe)` alike;
+//! - a field's type, in std or in a struct of the file's own;
+//! - through `.*`, `.?`, `try`, `catch`, `orelse` and `&`, and into the
+//!   payload an `if` or a `while` captures, since `*T`, `?T` and `E!T` are
+//!   all read as `T`: code that compiles has taken them off wherever a
+//!   member of `T` is asked for.
+//!
+//! Anything else has no type here and is silent: an `anytype`, what a
+//! `for` or a `switch` captures, a type from another file of the project,
+//! the value of an `if` or a block. Such a finding is `inferred` in the
+//! JSON form, and says what it took the value for.
 
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -31,14 +51,29 @@ const ContainerId = index_zig.ContainerId;
 const DeclId = index_zig.DeclId;
 const report = @import("report.zig");
 const Finding = report.Finding;
+const Confidence = report.Confidence;
 const World = @import("world.zig").World;
 
 /// Appends a finding to `out` for each path in `tree` that uses a
 /// deprecated name. Allocated with `arena`.
 pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayList(Finding)) Index.Error!void {
-    var walker: Walker = .{ .arena = arena, .tree = tree, .world = world, .out = out };
+    // The file's own containers are asked about as std's are.
+    const root = try world.index.open(tree);
+    defer world.index.close(root);
+    var walker: Walker = .{ .arena = arena, .tree = tree, .world = world, .out = out, .file = root };
     try walker.visit(.root, false);
 }
+
+/// A name in scope that says something of what it is.
+const Binding = union(enum) {
+    /// A `const` or `var` declaration.
+    declared: Node.Index,
+    /// A parameter, by the type written for it.
+    parameter: Node.Index,
+    /// The payload an `if` or a `while` captures, by its condition: the
+    /// condition's type with the `?` or the `E!` off.
+    captured: Node.Index,
+};
 
 /// A path as far as it resolves: the module it starts at and the
 /// declaration each name after that is.
@@ -60,38 +95,32 @@ const Walker = struct {
     tree: *const Ast,
     world: *World,
     out: *std.ArrayList(Finding),
-    /// The `const`s with an initializer in each scope around the node
-    /// being visited, innermost last, each name with its declaration.
-    scopes: std.ArrayList(std.StringHashMapUnmanaged(Node.Index)) = .empty,
+    /// The file being checked, as the index holds it.
+    file: ContainerId,
+    /// The containers around the node being visited, innermost last.
+    inside: std.ArrayList(ContainerId) = .empty,
+    /// The declarations and parameters in each scope around the node being
+    /// visited, innermost last, by name.
+    scopes: std.ArrayList(Scope) = .empty,
     /// What each `const` asked about is bound to. Null while it is worked
     /// out, so one bound to itself ends.
     bindings: std.AutoHashMapUnmanaged(Node.Index, ?Path) = .empty,
+    /// The type of each expression asked about. Null while it is worked
+    /// out.
+    types: std.AutoHashMapUnmanaged(Node.Index, ?ContainerId) = .empty,
+
+    const Scope = std.StringHashMapUnmanaged(Binding);
 
     /// `in_path` when `node` is the left of a field access or what a call
     /// calls: part of a path that was looked at whole from above.
     fn visit(w: *Walker, node: Node.Index, in_path: bool) Index.Error!void {
         const tree = w.tree;
-        var buffer: [2]Node.Index = undefined;
-        if (tree.fullContainerDecl(&buffer, node)) |container| {
-            var scope: std.StringHashMapUnmanaged(Node.Index) = .empty;
-            for (container.ast.members) |member| try w.bind(&scope, member);
-            try w.scopes.append(w.arena, scope);
-            defer _ = w.scopes.pop();
-            return w.visitChildren(node);
-        }
-        if (tree.blockStatements(&buffer, node)) |statements| {
-            try w.scopes.append(w.arena, .empty);
-            defer _ = w.scopes.pop();
-            for (statements) |statement| {
-                try w.visit(statement, false);
-                // In scope from the next statement on.
-                try w.bind(&w.scopes.items[w.scopes.items.len - 1], statement);
-            }
-            return;
-        }
-        switch (tree.nodeTag(node)) {
+        if (try w.visitScope(node)) return;
+        const tag = tree.nodeTag(node);
+        switch (tag) {
             .identifier, .field_access, .call, .call_comma, .call_one, .call_one_comma => {
                 if (!in_path) try w.report(node);
+                if (tag == .field_access) try w.reportMember(node);
                 var list: std.ArrayList(Node.Index) = .empty;
                 try children.append(w.arena, tree, node, &list);
                 // The first child is the left of the access, or what is called.
@@ -101,22 +130,104 @@ const Walker = struct {
         }
     }
 
+    /// Visits `node` if it is one that puts names in scope, and says
+    /// whether it was.
+    fn visitScope(w: *Walker, node: Node.Index) Index.Error!bool {
+        const tree = w.tree;
+        var buffer: [2]Node.Index = undefined;
+        if (tree.fullContainerDecl(&buffer, node)) |container| {
+            try w.visitContainer(node, container.ast.members);
+        } else if (tree.blockStatements(&buffer, node)) |statements| {
+            try w.visitBlock(statements);
+        } else if (tree.nodeTag(node) == .fn_decl) {
+            try w.visitFunction(node);
+        } else if (tree.fullIf(node)) |full| {
+            const payload = full.payload_token orelse return false;
+            try w.visitCapture(full.ast.cond_expr, payload, &.{full.ast.then_expr}, full.ast.else_expr.unwrap());
+        } else if (tree.fullWhile(node)) |full| {
+            const payload = full.payload_token orelse return false;
+            const captured: []const Node.Index = if (full.ast.cont_expr.unwrap()) |cont| &.{ cont, full.ast.then_expr } else &.{full.ast.then_expr};
+            try w.visitCapture(full.ast.cond_expr, payload, captured, full.ast.else_expr.unwrap());
+        } else return false;
+        return true;
+    }
+
+    /// An `if` or a `while` that captures its condition's payload at
+    /// `payload`, in scope in `captured` and not in `otherwise`.
+    fn visitCapture(w: *Walker, condition: Node.Index, payload: Ast.TokenIndex, captured: []const Node.Index, otherwise: ?Node.Index) Index.Error!void {
+        const tree = w.tree;
+        try w.visit(condition, false);
+        {
+            // `|*name|` captures a pointer to the same.
+            const name_token = if (tree.tokenTag(payload) == .asterisk) payload + 1 else payload;
+            var scope: Scope = .empty;
+            try scope.put(w.arena, index_zig.identifier(tree, name_token), .{ .captured = condition });
+            try w.scopes.append(w.arena, scope);
+            defer _ = w.scopes.pop();
+            for (captured) |node| try w.visit(node, false);
+        }
+        if (otherwise) |node| try w.visit(node, false);
+    }
+
     fn visitChildren(w: *Walker, node: Node.Index) Index.Error!void {
         var list: std.ArrayList(Node.Index) = .empty;
         try children.append(w.arena, w.tree, node, &list);
         for (list.items) |child| try w.visit(child, false);
     }
 
-    /// Adds `node` to `scope` if it is a `const` with an initializer.
-    fn bind(w: *Walker, scope: *std.StringHashMapUnmanaged(Node.Index), node: Node.Index) Allocator.Error!void {
-        const var_decl = w.tree.fullVarDecl(node) orelse return;
-        if (w.tree.tokenTag(var_decl.ast.mut_token) != .keyword_const) return;
-        if (var_decl.ast.init_node == .none) return;
-        try scope.put(w.arena, index_zig.identifier(w.tree, var_decl.ast.mut_token + 1), node);
+    fn visitContainer(w: *Walker, node: Node.Index, members: []const Node.Index) Index.Error!void {
+        const id = if (node == .root) w.file else try w.world.index.nested(w.here(), node);
+        try w.inside.append(w.arena, id);
+        defer _ = w.inside.pop();
+        // A container's declarations are in scope whatever their order.
+        var scope: Scope = .empty;
+        for (members) |member| try w.bind(&scope, member);
+        try w.scopes.append(w.arena, scope);
+        defer _ = w.scopes.pop();
+        try w.visitChildren(node);
     }
 
-    /// The `const` named `name` in a scope around the node being visited.
-    fn lookup(w: *const Walker, name: []const u8) ?Node.Index {
+    /// The container the node being visited is written in.
+    fn here(w: *const Walker) ContainerId {
+        return w.inside.items[w.inside.items.len - 1];
+    }
+
+    fn visitBlock(w: *Walker, statements: []const Node.Index) Index.Error!void {
+        try w.scopes.append(w.arena, .empty);
+        defer _ = w.scopes.pop();
+        for (statements) |statement| {
+            try w.visit(statement, false);
+            // In scope from the next statement on.
+            try w.bind(&w.scopes.items[w.scopes.items.len - 1], statement);
+        }
+    }
+
+    /// A function with a body: its parameters are in scope in it.
+    fn visitFunction(w: *Walker, node: Node.Index) Index.Error!void {
+        const tree = w.tree;
+        var scope: Scope = .empty;
+        var buffer: [1]Node.Index = undefined;
+        const proto = tree.fullFnProto(&buffer, node).?;
+        var params = proto.iterate(tree);
+        while (params.next()) |param| {
+            const name_token = param.name_token orelse continue;
+            // None for `anytype`.
+            const type_node = param.type_expr orelse continue;
+            try scope.put(w.arena, index_zig.identifier(tree, name_token), .{ .parameter = type_node });
+        }
+        try w.scopes.append(w.arena, scope);
+        defer _ = w.scopes.pop();
+        try w.visitChildren(node);
+    }
+
+    /// Adds `node` to `scope` if it is a `const` or a `var`.
+    fn bind(w: *Walker, scope: *Scope, node: Node.Index) Allocator.Error!void {
+        const var_decl = w.tree.fullVarDecl(node) orelse return;
+        try scope.put(w.arena, index_zig.identifier(w.tree, var_decl.ast.mut_token + 1), .{ .declared = node });
+    }
+
+    /// What `name` is in a scope around the node being visited.
+    fn lookup(w: *const Walker, name: []const u8) ?Binding {
         var i = w.scopes.items.len;
         while (i > 0) {
             i -= 1;
@@ -125,12 +236,25 @@ const Walker = struct {
         return null;
     }
 
+    /// The `const` with an initializer named `name` in a scope around the
+    /// node being visited: a name for what it is initialized to.
+    fn constant(w: *const Walker, name: []const u8) ?Node.Index {
+        const node = switch (w.lookup(name) orelse return null) {
+            .declared => |node| node,
+            .parameter, .captured => return null,
+        };
+        const var_decl = w.tree.fullVarDecl(node).?;
+        if (w.tree.tokenTag(var_decl.ast.mut_token) != .keyword_const) return null;
+        if (var_decl.ast.init_node == .none) return null;
+        return node;
+    }
+
     /// The path the expression `node` is, if every name in it resolves.
     fn pathOf(w: *Walker, node: Node.Index) Index.Error!?Path {
         const tree = w.tree;
         switch (tree.nodeTag(node)) {
             .identifier => {
-                const declared = w.lookup(index_zig.identifier(tree, tree.nodeMainToken(node))) orelse return null;
+                const declared = w.constant(index_zig.identifier(tree, tree.nodeMainToken(node))) orelse return null;
                 return w.boundTo(declared);
             },
             .field_access => {
@@ -224,20 +348,178 @@ const Walker = struct {
         var written: std.ArrayList(u8) = .empty;
         try written.appendSlice(w.arena, path.root);
         for (path.decls[0 .. said + 1]) |id| try written.print(w.arena, ".{s}", .{w.world.index.decl(id).name});
+        try w.add(path.tokens[at - path.bound], written.items, written.items, deprecation, .exact);
+    }
+
+    /// A finding for the name of the field access `node`, if what is left
+    /// of it is a value whose type has that name as a deprecated member.
+    fn reportMember(w: *Walker, node: Node.Index) Index.Error!void {
+        const tree = w.tree;
+        const index = w.world.index;
+        const lhs, const name_token = tree.nodeData(node).node_and_token;
+        const receiver = try w.typeOf(lhs) orelse return;
+        // What the file declares is not std's to mark.
+        if (index.sameFile(receiver, w.file)) return;
+        const member = w.memberOf(receiver, index_zig.identifier(tree, name_token)) orelse return;
+        const deprecation = try w.world.deprecation(member) orelse return;
+        const type_path = (try w.world.paths()).paths.get(receiver) orelse return;
+        const item = try w.arena.print("{s}.{s}", .{ type_path, index.decl(member).name });
+        const said = try w.arena.print("{s} ({s} is a {s})", .{ item, w.sourceOf(lhs), type_path });
+        try w.add(name_token, item, said, deprecation, .inferred);
+    }
+
+    /// `node` as the file writes it, without parentheses around it, when
+    /// that is short enough to say.
+    fn sourceOf(w: *const Walker, node: Node.Index) []const u8 {
+        var inner = node;
+        while (w.tree.nodeTag(inner) == .grouped_expression) inner = w.tree.nodeData(inner).node_and_token[0];
+        const source = w.tree.getNodeSource(inner);
+        if (source.len > 40 or std.mem.findScalar(u8, source, '\n') != null) return "it";
+        return source;
+    }
+
+    /// Appends the finding for `item`, deprecated as `deprecation` says, at
+    /// `token`. `said` is `item` as the message names it.
+    fn add(w: *Walker, token: Ast.TokenIndex, item: []const u8, said: []const u8, deprecation: World.Deprecation, confidence: Confidence) Allocator.Error!void {
         const message = if (deprecation.replacement) |replacement|
-            try w.arena.print("{s}, use {s}", .{ written.items, replacement.text })
+            try w.arena.print("{s}, use {s}", .{ said, replacement.text })
         else if (deprecation.marker.reason) |reason|
-            try w.arena.print("{s}: {s}", .{ written.items, reason })
+            try w.arena.print("{s}: {s}", .{ said, reason })
         else
-            written.items;
+            said;
         try w.out.append(w.arena, .{
-            .offset = w.tree.tokenStart(path.tokens[at - path.bound]),
-            .rule = .deprecated,
+            .offset = w.tree.tokenStart(token),
+            .kind = .deprecated,
             .message = message,
             .hint = if (deprecation.marker.removal) |removal|
                 try w.arena.print("to be removed {t} {s}", .{ removal.when, removal.version })
             else
                 null,
+            .item = item,
+            .replacement = if (deprecation.replacement) |replacement| replacement.text else null,
+            .removal = deprecation.marker.removal,
+            .confidence = confidence,
         });
+    }
+
+    /// The member `name` of `in` that code in the file being checked can
+    /// use: a pub one, or any of the file's own.
+    fn memberOf(w: *const Walker, in: ContainerId, name: []const u8) ?DeclId {
+        const index = w.world.index;
+        const member = index.member(in, name) orelse return null;
+        if (!index.decl(member).is_pub and !index.sameFile(in, w.file)) return null;
+        return member;
+    }
+
+    /// The container that is the type of the value the expression `node`
+    /// is, pointers, optionals and error unions aside. Null when the file
+    /// does not say.
+    fn typeOf(w: *Walker, node: Node.Index) Index.Error!?ContainerId {
+        if (w.types.get(node)) |known| return known;
+        try w.types.put(w.arena, node, null);
+        const read = try w.typeRead(node);
+        try w.types.put(w.arena, node, read);
+        return read;
+    }
+
+    fn typeRead(w: *Walker, node: Node.Index) Index.Error!?ContainerId {
+        const tree = w.tree;
+        var buffer: [2]Node.Index = undefined;
+        if (tree.fullStructInit(&buffer, node)) |init| {
+            // `T{ ... }`; `.{ ... }` says nothing.
+            return w.typeAt(init.ast.type_expr.unwrap() orelse return null);
+        }
+        switch (tree.nodeTag(node)) {
+            .identifier => return w.typeOfName(index_zig.identifier(tree, tree.nodeMainToken(node))),
+            .field_access => return w.typeOfAccess(node),
+            .call, .call_comma, .call_one, .call_one_comma => {
+                var call_buffer: [1]Node.Index = undefined;
+                const called = try w.callee(tree.fullCall(&call_buffer, node).?.ast.fn_expr) orelse return null;
+                return w.world.index.typeOf(called);
+            },
+            .builtin_call_two, .builtin_call_two_comma => {
+                if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@as")) return null;
+                const params = tree.builtinCallParams(&buffer, node).?;
+                if (params.len != 2) return null;
+                return w.typeAt(params[0]);
+            },
+            // What these take off is not kept: see `index_zig.peel`.
+            .deref, .@"try", .address_of => return w.typeOf(tree.nodeData(node).node),
+            .unwrap_optional, .grouped_expression => return w.typeOf(tree.nodeData(node).node_and_token[0]),
+            .@"catch", .@"orelse" => return w.typeOf(tree.nodeData(node).node_and_node[0]),
+            else => return null,
+        }
+    }
+
+    /// The type of what `name` is: a parameter's, an annotation, or the
+    /// initializer's.
+    fn typeOfName(w: *Walker, name: []const u8) Index.Error!?ContainerId {
+        switch (w.lookup(name) orelse return null) {
+            .parameter => |type_node| return w.typeAt(type_node),
+            .captured => |condition| return w.typeOf(condition),
+            .declared => |node| {
+                const var_decl = w.tree.fullVarDecl(node).?;
+                if (var_decl.ast.type_node.unwrap()) |type_node| return w.typeAt(type_node);
+                return w.typeOf(var_decl.ast.init_node.unwrap() orelse return null);
+            },
+        }
+    }
+
+    /// The type of `value.field`, or of a value a namespace declares with
+    /// its type: `std.heap.page_allocator`.
+    fn typeOfAccess(w: *Walker, node: Node.Index) Index.Error!?ContainerId {
+        const tree = w.tree;
+        const index = w.world.index;
+        const lhs, const name_token = tree.nodeData(node).node_and_token;
+        if (try w.typeOf(lhs)) |receiver| {
+            const member = w.memberOf(receiver, index_zig.identifier(tree, name_token)) orelse return null;
+            if (index.decl(member).kind != .field) return null;
+            return index.typeOf(member);
+        }
+        const path = try w.pathOf(node) orelse return null;
+        if (path.decls.len == 0) return null;
+        const last = path.decls[path.decls.len - 1];
+        return switch (index.decl(last).kind) {
+            .constant, .variable => index.typeOf(last),
+            .function, .field => null,
+        };
+    }
+
+    /// The container the type expression `node` is, pointers, optionals
+    /// and error unions aside.
+    fn typeAt(w: *Walker, node: Node.Index) Index.Error!?ContainerId {
+        const inner = index_zig.peel(w.tree, node) orelse return null;
+        // A path from a module, through the names in scope here.
+        if (try w.pathOf(inner)) |path| return path.container;
+        // `Self`, `@This()`, a struct of the file's own.
+        return w.world.index.typeAt(w.here(), inner);
+    }
+
+    /// The function the expression `node`, what a call calls, is: a method
+    /// of a value, a path from a module, or a function of the file's own.
+    fn callee(w: *Walker, node: Node.Index) Index.Error!?DeclId {
+        const index = w.world.index;
+        var at = try w.calledName(node) orelse return null;
+        // `pub const indexOf = find;`
+        for (0..8) |_| {
+            if (index.decl(at).kind == .function) return at;
+            at = try index.aliasOf(at) orelse return null;
+        }
+        return null;
+    }
+
+    /// The declaration the expression `node`, what a call calls, names.
+    fn calledName(w: *Walker, node: Node.Index) Index.Error!?DeclId {
+        const tree = w.tree;
+        if (tree.nodeTag(node) == .field_access) {
+            const lhs, const name_token = tree.nodeData(node).node_and_token;
+            if (try w.typeOf(lhs)) |receiver| return w.memberOf(receiver, index_zig.identifier(tree, name_token));
+        }
+        if (try w.pathOf(node)) |path| {
+            if (path.decls.len == 0) return null;
+            return path.decls[path.decls.len - 1];
+        }
+        if (tree.nodeTag(node) != .identifier) return null;
+        return w.world.index.lookup(w.here(), index_zig.identifier(tree, tree.nodeMainToken(node)));
     }
 };

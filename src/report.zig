@@ -1,12 +1,19 @@
 //! What zigdep reports, and how it writes it. The text form is
 //! `path:line:col: <rule>: <message>`, then the hint, when there is one, on
-//! its own line. A parse error has `error` in the rule's place.
+//! its own line. An allow comment that suppresses nothing has `allow` in
+//! the rule's place, and a parse error `error`. For CI and for programs the
+//! same reports can be written as GitHub Actions workflow commands or as
+//! JSON, whose fields `docs/output.md` lists.
 
 const std = @import("std");
 const Ast = std.zig.Ast;
+const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 
-/// Every rule, by the one lowercase word that names it in reports.
+const markers = @import("markers.zig");
+
+/// Every rule, by the one lowercase word that names it in reports and in
+/// allow comments.
 pub const Rule = enum {
     /// A use of a name the Zig in use marks deprecated: it still compiles.
     deprecated,
@@ -14,14 +21,52 @@ pub const Rule = enum {
     removed,
 };
 
+/// Every rule's name, for a message that lists them.
+pub const rule_names = names: {
+    var names: []const u8 = "";
+    for (std.enums.values(Rule)) |r| names = names ++ (if (names.len > 0) ", " else "") ++ @tagName(r);
+    break :names names;
+};
+
+/// How a finding knows what the name it reports is.
+pub const Confidence = enum {
+    /// Every name in the path was looked up in the std in use.
+    exact,
+    /// The type of a value the name is reached through was worked out from
+    /// what the file says of it.
+    inferred,
+};
+
 pub const Finding = struct {
     /// The byte in the source the report points at.
     offset: usize,
-    rule: Rule,
+    kind: Kind,
     /// What is used and what to use in its place.
     message: []const u8,
-    /// One more line: when the name goes, or what the rewrite takes.
+    /// One more line: when the name goes, or what to do about it.
     hint: ?[]const u8 = null,
+    /// The name used, as a path from its module: `std.mem.indexOf`. Null
+    /// for a report about an allow comment.
+    item: ?[]const u8 = null,
+    /// What to write in its place, when std says: a path, or its words.
+    replacement: ?[]const u8 = null,
+    /// When std says the name goes.
+    removal: ?markers.Removal = null,
+    confidence: ?Confidence = null,
+
+    /// What a report is of: a rule broken, or an allow comment that
+    /// suppresses nothing.
+    pub const Kind = enum { deprecated, removed, allow };
+
+    /// The rule an allow comment would name to suppress it. None for a
+    /// report about an allow comment, which nothing can suppress.
+    pub fn rule(finding: Finding) ?Rule {
+        return switch (finding.kind) {
+            .deprecated => .deprecated,
+            .removed => .removed,
+            .allow => null,
+        };
+    }
 };
 
 /// Where byte `offset` of `source` is, counted as `Ast.tokenLocation`
@@ -38,7 +83,7 @@ pub fn location(source: []const u8, offset: usize) Ast.Location {
 
 /// `loc` is where `finding.offset` is, from `location`.
 pub fn write(w: *Writer, path: []const u8, loc: Ast.Location, finding: Finding) Writer.Error!void {
-    try w.print("{s}:{d}:{d}: {t}: {s}\n", .{ path, loc.line + 1, loc.column + 1, finding.rule, finding.message });
+    try w.print("{s}:{d}:{d}: {t}: {s}\n", .{ path, loc.line + 1, loc.column + 1, finding.kind, finding.message });
     if (finding.hint) |hint| try w.print("    hint: {s}\n", .{hint});
 }
 
@@ -51,65 +96,268 @@ pub fn writeParseError(w: *Writer, path: []const u8, tree: Ast, parse_error: Ast
     try w.writeByte('\n');
 }
 
-/// Writes every report of a run, and counts them.
-pub const Out = struct {
-    w: *Writer,
-    findings: std.EnumArray(Rule, usize) = .initFill(0),
+/// How a run writes its reports: text, GitHub Actions workflow commands,
+/// which annotate a pull request's diff, or one JSON array.
+pub const Format = enum { text, github, json };
+
+/// How many reports of each kind a run wrote, for `--summary`.
+pub const Tally = struct {
+    /// Each rule's findings, and the allow comments that suppress nothing.
+    findings: std.EnumArray(Finding.Kind, usize) = .initFill(0),
     parse_errors: usize = 0,
 
-    pub fn init(w: *Writer) Out {
-        return .{ .w = w };
+    /// `no findings`, or `3 findings (deprecated 2, allow 1)`, in the
+    /// order the rules are listed, then `allow`, then parse errors as
+    /// `error`.
+    pub fn format(t: Tally, w: *Writer) Writer.Error!void {
+        var total = t.parse_errors;
+        for (std.enums.values(Finding.Kind)) |kind| total += t.findings.get(kind);
+        if (total == 0) return w.writeAll("no findings");
+        try w.print("{d} finding{s} (", .{ total, if (total == 1) "" else "s" });
+        var separator: []const u8 = "";
+        for (std.enums.values(Finding.Kind)) |kind| {
+            const n = t.findings.get(kind);
+            if (n == 0) continue;
+            try w.print("{s}{t} {d}", .{ separator, kind, n });
+            separator = ", ";
+        }
+        if (t.parse_errors > 0) try w.print("{s}error {d}", .{ separator, t.parse_errors });
+        try w.writeByte(')');
+    }
+};
+
+/// One report as the JSON form holds it. `docs/output.md` lists these
+/// fields, and a test holds the two to each other.
+const Entry = struct {
+    path: []const u8,
+    /// From 1, as is `column`, a byte.
+    line: usize,
+    column: usize,
+    /// A rule's name, `allow`, or `error` for a parse error.
+    rule: []const u8,
+    item: ?[]const u8 = null,
+    replacement: ?[]const u8 = null,
+    removal: ?markers.Removal = null,
+    /// The Zig version the name was deprecated in: not known yet.
+    since: ?[]const u8 = null,
+    confidence: ?Confidence = null,
+    message: []const u8,
+    hint: ?[]const u8 = null,
+};
+
+/// Writes every report of a run in one format, and counts them. Call
+/// `begin` before the first and `end` after the last: JSON needs its
+/// brackets.
+pub const Out = struct {
+    w: *Writer,
+    format: Format,
+    count: usize = 0,
+    tally: Tally = .{},
+
+    pub fn init(w: *Writer, format: Format) Out {
+        return .{ .w = w, .format = format };
+    }
+
+    pub fn begin(out: *Out) Writer.Error!void {
+        if (out.format == .json) try out.w.writeByte('[');
+    }
+
+    pub fn end(out: *Out) Writer.Error!void {
+        if (out.format == .json) try out.w.writeAll(if (out.count > 0) "\n]\n" else "]\n");
     }
 
     /// `loc` is where `f.offset` is, from `location`.
     pub fn finding(out: *Out, path: []const u8, loc: Ast.Location, f: Finding) Writer.Error!void {
-        out.findings.getPtr(f.rule).* += 1;
-        return write(out.w, path, loc, f);
+        out.tally.findings.getPtr(f.kind).* += 1;
+        if (out.format == .text) {
+            out.count += 1;
+            return write(out.w, path, loc, f);
+        }
+        try out.entry(.{
+            .path = path,
+            .line = loc.line + 1,
+            .column = loc.column + 1,
+            .rule = @tagName(f.kind),
+            .item = f.item,
+            .replacement = f.replacement,
+            .removal = f.removal,
+            .confidence = f.confidence,
+            .message = f.message,
+            .hint = f.hint,
+        });
     }
 
-    pub fn parseError(out: *Out, path: []const u8, tree: Ast, parse_error: Ast.Error) Writer.Error!void {
-        out.parse_errors += 1;
-        return writeParseError(out.w, path, tree, parse_error);
+    /// `gpa` holds the message while it is written, in the formats that
+    /// escape it.
+    pub fn parseError(out: *Out, gpa: Allocator, path: []const u8, tree: Ast, parse_error: Ast.Error) (Allocator.Error || Writer.Error)!void {
+        out.tally.parse_errors += 1;
+        if (out.format == .text) {
+            out.count += 1;
+            return writeParseError(out.w, path, tree, parse_error);
+        }
+        const loc = tree.tokenLocation(0, parse_error.token);
+        var message: Writer.Allocating = .init(gpa);
+        defer message.deinit();
+        tree.renderError(parse_error, &message.writer) catch return error.OutOfMemory;
+        try out.entry(.{
+            .path = path,
+            .line = loc.line + 1,
+            .column = loc.column + tree.errorOffset(parse_error) + 1,
+            .rule = "error",
+            .message = message.written(),
+        });
+    }
+
+    /// One report in the GitHub or JSON form.
+    fn entry(out: *Out, e: Entry) Writer.Error!void {
+        defer out.count += 1;
+        const w = out.w;
+        switch (out.format) {
+            .text => unreachable,
+            .github => {
+                try w.writeAll("::error file=");
+                try writeGithub(w, e.path, .path);
+                try w.print(",line={d},col={d},title=zigdep {s}::", .{ e.line, e.column, e.rule });
+                try writeGithub(w, e.message, .message);
+                if (e.hint) |hint| {
+                    try w.writeAll(". hint: ");
+                    try writeGithub(w, hint, .message);
+                }
+                try w.writeByte('\n');
+            },
+            .json => {
+                try w.writeAll(if (out.count == 0) "\n" else ",\n");
+                try std.json.Stringify.value(e, .{}, w);
+            },
+        }
     }
 };
 
-test "write: a finding with a hint, and one without" {
-    const source = "const std = @import(\"std\");\nconst i = std.mem.indexOf(u8, a, b);\n";
-    const at = std.mem.find(u8, source, "indexOf").?;
-    var buffer: Writer.Allocating = .init(std.testing.allocator);
-    defer buffer.deinit();
-    var out: Out = .init(&buffer.writer);
-    try out.finding("src/a.zig", location(source, at), .{
-        .offset = at,
-        .rule = .deprecated,
-        .message = "std.mem.indexOf, use std.mem.find",
-    });
-    try out.finding("src/a.zig", location(source, at), .{
-        .offset = at,
-        .rule = .deprecated,
-        .message = "std.lang.OptimizeMode, use std.lang.Optimize",
-        .hint = "to be removed after 0.18.0",
-    });
-    try std.testing.expectEqualStrings(
-        \\src/a.zig:2:19: deprecated: std.mem.indexOf, use std.mem.find
-        \\src/a.zig:2:19: deprecated: std.lang.OptimizeMode, use std.lang.Optimize
-        \\    hint: to be removed after 0.18.0
-        \\
-    , buffer.written());
-    try std.testing.expectEqual(2, out.findings.get(.deprecated));
-    try std.testing.expectEqual(0, out.findings.get(.removed));
+/// GitHub's escaping for a workflow command: `%`, CR and LF anywhere, and
+/// `:` and `,` in a property, where they would end it. A path is written
+/// with `/`, as GitHub names files.
+fn writeGithub(w: *Writer, text: []const u8, part: enum { path, message }) Writer.Error!void {
+    for (text) |c| switch (c) {
+        '%' => try w.writeAll("%25"),
+        '\r' => try w.writeAll("%0D"),
+        '\n' => try w.writeAll("%0A"),
+        ':' => try w.writeAll(if (part == .path) "%3A" else ":"),
+        ',' => try w.writeAll(if (part == .path) "%2C" else ","),
+        '\\' => try w.writeByte(if (part == .path) '/' else '\\'),
+        else => try w.writeByte(c),
+    };
 }
 
-test "writeParseError: where and what zig ast-check says" {
+/// The reports for `source` in `format`, as one run of one file writes
+/// them: its parse errors, or a deprecated name at its `indexOf`, one with
+/// every field at its `Mode`, and an allow comment at its start.
+pub fn expectFormat(format: Format, path: []const u8, source: [:0]const u8, expected: []const u8) !void {
     const gpa = std.testing.allocator;
-    var tree = try Ast.parse(gpa, "fn f( {}\n", .{});
-    defer tree.deinit(gpa);
     var buffer: Writer.Allocating = .init(gpa);
     defer buffer.deinit();
-    var out: Out = .init(&buffer.writer);
-    for (tree.errors) |parse_error| try out.parseError("src/bad.zig", tree, parse_error);
-    try std.testing.expectEqualStrings("src/bad.zig:1:7: error: expected type expression, found '{'\n", buffer.written());
-    try std.testing.expectEqual(1, out.parse_errors);
+    try writeSample(gpa, &buffer.writer, format, path, source);
+    try std.testing.expectEqualStrings(expected, buffer.written());
+}
+
+/// For tests: `expectFormat`'s reports, written to `w`.
+pub fn writeSample(gpa: Allocator, w: *Writer, format: Format, path: []const u8, source: [:0]const u8) !void {
+    var tree = try Ast.parse(gpa, source, .{});
+    defer tree.deinit(gpa);
+    var out: Out = .init(w, format);
+    try out.begin();
+    for (tree.errors) |parse_error| try out.parseError(gpa, path, tree, parse_error);
+    if (tree.errors.len == 0) {
+        const index_of = std.mem.find(u8, source, "indexOf").?;
+        try out.finding(path, location(source, index_of), .{
+            .offset = index_of,
+            .kind = .deprecated,
+            .message = "std.mem.indexOf, use std.mem.find",
+            .item = "std.mem.indexOf",
+            .replacement = "std.mem.find",
+            .confidence = .exact,
+        });
+        const mode = std.mem.find(u8, source, "Mode").?;
+        try out.finding(path, location(source, mode), .{
+            .offset = mode,
+            .kind = .deprecated,
+            .message = "std.Mode: 100% gone, soon",
+            .hint = "to be removed after 0.18.0",
+            .item = "std.Mode",
+            .removal = .{ .when = .after, .version = "0.18.0" },
+            .confidence = .exact,
+        });
+        try out.finding(path, location(source, 0), .{
+            .offset = 0,
+            .kind = .allow,
+            .message = "names no rule, so it suppresses nothing",
+            .hint = "write it, then",
+        });
+    }
+    try out.end();
+}
+
+const sample = "const i = std.mem.indexOf;\nconst m: std.Mode = 1;\n";
+
+test "Out: text is what write and writeParseError give" {
+    try expectFormat(.text, "src/a.zig", sample,
+        \\src/a.zig:1:19: deprecated: std.mem.indexOf, use std.mem.find
+        \\src/a.zig:2:14: deprecated: std.Mode: 100% gone, soon
+        \\    hint: to be removed after 0.18.0
+        \\src/a.zig:1:1: allow: names no rule, so it suppresses nothing
+        \\    hint: write it, then
+        \\
+    );
+    try expectFormat(.text, "src/bad.zig", "fn f( {}\n",
+        \\src/bad.zig:1:7: error: expected type expression, found '{'
+        \\
+    );
+}
+
+test "Out: github workflow commands, escaped" {
+    try expectFormat(.github, "src\\a,b:c.zig", sample,
+        \\::error file=src/a%2Cb%3Ac.zig,line=1,col=19,title=zigdep deprecated::std.mem.indexOf, use std.mem.find
+        \\::error file=src/a%2Cb%3Ac.zig,line=2,col=14,title=zigdep deprecated::std.Mode: 100%25 gone, soon. hint: to be removed after 0.18.0
+        \\::error file=src/a%2Cb%3Ac.zig,line=1,col=1,title=zigdep allow::names no rule, so it suppresses nothing. hint: write it, then
+        \\
+    );
+    try expectFormat(.github, "src/bad.zig", "fn f( {}\n",
+        \\::error file=src/bad.zig,line=1,col=7,title=zigdep error::expected type expression, found '{'
+        \\
+    );
+}
+
+test "Out: one JSON array, an object per report" {
+    try expectFormat(.json, "src/a.zig", sample,
+        \\[
+        \\{"path":"src/a.zig","line":1,"column":19,"rule":"deprecated","item":"std.mem.indexOf","replacement":"std.mem.find","removal":null,"since":null,"confidence":"exact","message":"std.mem.indexOf, use std.mem.find","hint":null},
+        \\{"path":"src/a.zig","line":2,"column":14,"rule":"deprecated","item":"std.Mode","replacement":null,"removal":{"when":"after","version":"0.18.0"},"since":null,"confidence":"exact","message":"std.Mode: 100% gone, soon","hint":"to be removed after 0.18.0"},
+        \\{"path":"src/a.zig","line":1,"column":1,"rule":"allow","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"message":"names no rule, so it suppresses nothing","hint":"write it, then"}
+        \\]
+        \\
+    );
+    try expectFormat(.json, "src/bad.zig", "fn f( {}\n",
+        \\[
+        \\{"path":"src/bad.zig","line":1,"column":7,"rule":"error","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"message":"expected type expression, found '{'","hint":null}
+        \\]
+        \\
+    );
+    var buffer: Writer.Allocating = .init(std.testing.allocator);
+    defer buffer.deinit();
+    var out: Out = .init(&buffer.writer, .json);
+    try out.begin();
+    try out.end();
+    try std.testing.expectEqualStrings("[]\n", buffer.written());
+}
+
+test "Tally: nothing, one, and several kinds in the rules' order" {
+    var t: Tally = .{};
+    try std.testing.expectFmt("no findings", "{f}", .{t});
+    t.findings.set(.removed, 1);
+    try std.testing.expectFmt("1 finding (removed 1)", "{f}", .{t});
+    t.findings.set(.deprecated, 2);
+    t.findings.set(.allow, 1);
+    t.parse_errors = 1;
+    try std.testing.expectFmt("5 findings (deprecated 2, removed 1, allow 1, error 1)", "{f}", .{t});
 }
 
 test "location: counted as Ast.tokenLocation counts" {

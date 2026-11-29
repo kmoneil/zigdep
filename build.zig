@@ -64,9 +64,12 @@ pub fn build(b: *std.Build) void {
     b.step("complexity", "Fail a function newly over its complexity limit (gnarl, from the PATH)").dependOn(&complexity.step);
 
     // `zig fmt --check`. `zig build test` runs it too, so a file zig fmt
-    // would change fails here rather than first in CI.
+    // would change fails here rather than first in CI. One case is left
+    // out: it holds the builtin functions zig fmt rewrites, which is what
+    // it is a case of.
     const fmt = b.addFmt(.{
         .paths = &.{ b.path("build.zig"), b.path("build.zig.zon"), b.path("src"), b.path("test") },
+        .exclude_paths = &.{b.path("test/cases/deprecated/builtins.zig")},
         .check = true,
     });
     b.step("fmt", "Fail if zig fmt would change a file").dependOn(&fmt.step);

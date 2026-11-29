@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
+const builtins_zig = @import("builtins.zig");
 const catalog = @import("catalog.zig");
 const index_zig = @import("index.zig");
 const Index = index_zig.Index;
@@ -29,6 +30,14 @@ pub const World = struct {
     /// to be written out: it reads all of std.
     reach: ?catalog.Reach = null,
     known: std.AutoHashMapUnmanaged(DeclId, ?Deprecation) = .empty,
+    /// How many reports the run has written.
+    reported: usize = 0,
+    /// The Zig the std is of, when something said: `zig env` does, a
+    /// directory does not.
+    zig_version: ?std.SemanticVersion = null,
+    /// Which builtin functions this Zig deprecates, read the first time a
+    /// file uses one that some Zig does.
+    deprecated_builtins: ?builtins_zig.Known = null,
 
     /// The zig that writes the `builtin` module, and what running it takes.
     pub const BuiltinFrom = struct { gpa: Allocator, io: Io, zig_exe: []const u8 };
@@ -68,6 +77,13 @@ pub const World = struct {
     pub fn paths(world: *World) Index.Error!*const catalog.Reach {
         if (world.reach == null) world.reach = try .build(world.arena, world.index, world.roots.items);
         return &world.reach.?;
+    }
+
+    /// Which of the builtin functions in `builtins.table` this Zig
+    /// deprecates.
+    pub fn builtins(world: *World) Index.Error!*const builtins_zig.Known {
+        if (world.deprecated_builtins == null) world.deprecated_builtins = try .read(world.index, world.zig_version);
+        return &world.deprecated_builtins.?;
     }
 
     /// What is said of `id`, if it is marked deprecated.

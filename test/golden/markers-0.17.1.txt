@@ -272,6 +272,11 @@ std.unicode.utf8Decode	deprecated	-	-	-	-	unicode.zig:101
 std.unicode.wtf8Decode	deprecated	-	-	-	-	unicode.zig:1649
 std.zig.AllocPrintCmdOptions	deprecated	-	-	-	-	zig.zig:1369
 std.zig.allocPrintCmd	deprecated	-	-	-	-	zig.zig:1376
+# The builtin functions this Zig deprecates, of those in src/builtins.zig:
+# name, what to use, what zig fmt rewrites it to.
+@intFromFloat	deprecated	@trunc	-
+@intFromEnum	deprecated	@backingInt or @bitCast	@backingInt
+@enumFromInt	deprecated	@fromBackingInt or @bitCast	@fromBackingInt(@intCast(...))
 # 267 doc comments in std's source have the word. No pub path the index can
 # follow reaches these 12: behind an `if` or a `switch`, in a function's
 # body, or not pub. A use of one is not reported.
