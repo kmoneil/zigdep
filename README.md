@@ -150,7 +150,10 @@ It counts and does not hold lines, so code that moves does not fail the
 check, and every use of the name is shown when there is one too many,
 since no count says which is the new one. Where a file has fewer than the
 baseline holds, `--check` says so and `--update-baseline` takes it down.
-Commit the file: its diff is the debt going down. A file that does not
+An update only takes it down: where it would hold more uses than it does,
+it names them, writes nothing and exits 1. `--update-baseline --raise`
+lets them in, for the day a new Zig deprecates more names. Commit the
+file: its diff is the debt going down. A file that does not
 parse and an allow comment that suppresses nothing are reported whatever it
 holds.
 

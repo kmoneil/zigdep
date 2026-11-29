@@ -249,10 +249,11 @@ holds, a count for each file and name, and reports only what is new. Then:
   deprecated name, or one more of a name the file already used. Every
   use of that name in the file is shown, since a count cannot say which
   is the new one; fix the one you wrote, or any of them.
-- Do not run `--update-baseline` to make a finding go away. It is for
-  taking the baseline down after uses were fixed, which `--check` says on
-  stderr when it can be done, and for the day a project first takes
-  zigdep up.
+- `--update-baseline` is for taking the baseline down after uses were
+  fixed, which `--check` says on stderr when it can be done. It refuses
+  to write a baseline that would hold more than it does. `--raise` lets
+  more in, and is a person's call, not a way to make a finding go away:
+  ask before using it.
 - `zigdep --fix --check <paths>` rewrites what can be rewritten first.
 
 ### output

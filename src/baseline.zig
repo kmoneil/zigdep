@@ -125,6 +125,9 @@ pub const Run = struct {
     mode: Mode,
     /// What the baseline file holds: nothing, for an update with no file.
     held: Baseline = .{},
+    /// Whether there was a baseline file: one being written for the
+    /// first time takes in all there is.
+    existed: bool = false,
     /// What this run found in each file it checked.
     seen: Baseline = .{},
     /// More uses than held, in the order met.
@@ -185,6 +188,20 @@ pub const Run = struct {
             for (file.keys(), file.values()) |item, was| {
                 const now = seen.get(item) orelse 0;
                 if (now < was) try changes.append(run.arena, .{ .path = path, .item = item, .now = now, .held = was });
+            }
+        }
+        return changes.items;
+    }
+
+    /// The names with more uses than the baseline holds, in the files
+    /// this run checked: what an update would take in, and a check
+    /// fails. Allocated with the run's arena.
+    pub fn rose(run: *const Run) Allocator.Error![]const Change {
+        var changes: std.ArrayList(Change) = .empty;
+        for (run.seen.files.keys(), run.seen.files.values()) |path, file| {
+            for (file.keys(), file.values()) |item, now| {
+                const was = run.held.held(path, item);
+                if (now > was) try changes.append(run.arena, .{ .path = path, .item = item, .now = now, .held = was });
             }
         }
         return changes.items;
@@ -302,6 +319,12 @@ test "Run.take and updated: an update reports no deprecated name, and writes wha
     try std.testing.expectEqual(.allow, kept[0].kind);
     _ = try run.take("b.zig", &.{});
     try std.testing.expectEqual(0, run.over.items.len);
+    // What the update would take in that was not held.
+    const rose = try run.rose();
+    try std.testing.expectEqual(1, rose.len);
+    try std.testing.expectEqualStrings("std.new", rose[0].item);
+    try std.testing.expectEqual(1, rose[0].now);
+    try std.testing.expectEqual(0, rose[0].held);
 
     var out: Writer.Allocating = .init(arena);
     try (try run.updated()).write(arena, &out.writer);

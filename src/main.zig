@@ -20,7 +20,7 @@ const zig_env = @import("zig_env.zig");
 const usage =
     \\Usage: zigdep [--exclude <path>]... [--format <format>] [--summary]
     \\              [--only <name>] [--removed-by <version>] [--fix [--dry-run]]
-    \\              [--check | --update-baseline]
+    \\              [--check | --update-baseline [--raise]]
     \\              [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
     \\       zigdep list [--format text|md|json] [<name>]
     \\       zigdep explain <name>...
@@ -70,6 +70,10 @@ const usage =
     \\  --update-baseline     Write deprecated.baseline: for each file checked,
     \\                        each deprecated name it uses and how many
     \\                        times. For a tree that cannot be clean yet.
+    \\                        Over one that is there it only takes counts
+    \\                        down: it is not written if it would hold more.
+    \\  --raise               With --update-baseline: let it hold more than it
+    \\                        did, as when a new Zig deprecates more names.
     \\  --check               Pass over what deprecated.baseline holds: report
     \\                        a name's uses in a file only when there are
     \\                        more than it holds, and say where there are
@@ -183,7 +187,7 @@ fn checkFiles(gpa: std.mem.Allocator, io: Io, files: []const []const u8, world: 
     if (reporting) try reports.end();
     try out.flush();
     if (run.fix) mended.say(run.dry_run);
-    const closed = if (held) |*with| try closeBaseline(io, with, run) else true;
+    const closed = if (held) |*with| try closeBaseline(io, with, run, world) else true;
     if (run.summary) summarize(checked, found, reports.tally);
     return unreadable or mended.failed or !closed;
 }
@@ -239,6 +243,7 @@ fn openBaseline(arena: std.mem.Allocator, io: Io, mode: baseline.Run.Mode) !?bas
             return null;
         },
     };
+    with.existed = true;
     return with;
 }
 
@@ -249,8 +254,15 @@ const fell_shown = 20;
 /// stderr where there are more uses than it holds, and where fewer;
 /// after an update, writes it. Returns false, having said why, if it
 /// could not be written.
-fn closeBaseline(io: Io, with: *baseline.Run, run: Run) !bool {
-    if (with.mode == .update) return writeBaseline(io, with);
+fn closeBaseline(io: Io, with: *baseline.Run, run: Run, world: *World) !bool {
+    if (with.mode == .update) {
+        if (try refusedRise(with, run)) {
+            // As a finding is: there are uses to fix.
+            world.reported += 1;
+            return true;
+        }
+        return writeBaseline(io, with);
+    }
     for (with.over.items) |change| {
         std.debug.print("zigdep: {s}: {d} use{s} of {s}, and {s} holds {d}\n", .{
             change.path, change.now, if (change.now == 1) "" else "s", change.item, baseline.file_name, change.held,
@@ -270,6 +282,27 @@ fn closeBaseline(io: Io, with: *baseline.Run, run: Run) !bool {
     if (fell.len > fell_shown) std.debug.print("zigdep: and {d} more like these\n", .{fell.len - fell_shown});
     std.debug.print("zigdep: {s} holds {d} use{s} that {s} gone: zigdep --update-baseline takes it down to what is left\n", .{
         baseline.file_name, gone, if (gone == 1) "" else "s", if (gone == 1) "is" else "are",
+    });
+    return true;
+}
+
+/// Whether an update is refused, having said why: a baseline that is
+/// there is only taken down, so one that would hold more uses of a name
+/// in a file than it does is not written, unless `--raise` lets them in.
+fn refusedRise(with: *const baseline.Run, run: Run) !bool {
+    if (!with.existed or run.raise) return false;
+    const rose = try with.rose();
+    if (rose.len == 0) return false;
+    var more: usize = 0;
+    for (rose, 0..) |change, i| {
+        more += change.now - change.held;
+        if (i < fell_shown) std.debug.print("zigdep: {s}: {d} use{s} of {s}, and {s} holds {d}\n", .{
+            change.path, change.now, if (change.now == 1) "" else "s", change.item, baseline.file_name, change.held,
+        });
+    }
+    if (rose.len > fell_shown) std.debug.print("zigdep: and {d} more like these\n", .{rose.len - fell_shown});
+    std.debug.print("zigdep: {s} is not written: it would hold {d} more use{s} than it does. Fix what was added, or let it in with --update-baseline --raise\n", .{
+        baseline.file_name, more, if (more == 1) "" else "s",
     });
     return true;
 }
@@ -543,6 +576,8 @@ const Run = struct {
     check: bool = false,
     /// Write `deprecated.baseline` from what is found.
     update_baseline: bool = false,
+    /// With `update_baseline`: let it hold more than it did.
+    raise: bool = false,
 };
 
 /// `-h` and `--help`, `--version`, and an unknown option take effect where
@@ -604,6 +639,7 @@ fn whole(run: Run) Command {
     if (run.paths.len == 0) return .{ .usage_error = "" };
     if (run.dry_run and !run.fix) return .{ .usage_error = "--dry-run goes with --fix: it shows what --fix would write" };
     if (run.check and run.update_baseline) return .{ .usage_error = "--check reads the baseline and --update-baseline writes it: give one" };
+    if (run.raise and !run.update_baseline) return .{ .usage_error = "--raise goes with --update-baseline: it lets the baseline hold more than it did" };
     if (run.dry_run and (run.check or run.update_baseline)) return .{ .usage_error = "--dry-run writes and reports nothing, so it does not go with --check or --update-baseline" };
     if (run.update_baseline and (run.only.prefix != null or run.only.removed_by != null))
         return .{ .usage_error = "--update-baseline writes all a file has: it does not go with --only or --removed-by" };
@@ -619,6 +655,7 @@ fn switched(run: *Run, arg: []const u8) bool {
         .{ "--dry-run", &run.dry_run },
         .{ "--check", &run.check },
         .{ "--update-baseline", &run.update_baseline },
+        .{ "--raise", &run.raise },
     };
     for (options) |option| {
         if (!std.mem.eql(u8, arg, option[0])) continue;
@@ -1145,11 +1182,32 @@ test "a baseline: --update-baseline writes it, --check passes over what it holds
         \\
     , fewer.stderr);
 
-    // Updated over one file, it keeps what it held for the others.
+    // An update only takes it down: one that would hold more is refused,
+    // and the file is as it was.
     try tmp.dir.writeFile(io, .{ .sub_path = "src/b.zig", .data = "const std = @import(\"std\");\npub const last = std.mem.lastIndexOf;\n" });
-    const partly = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", "src/b.zig" });
-    defer partly.deinit(gpa);
-    try std.testing.expectEqualStrings("zigdep: wrote deprecated.baseline: 3 uses of deprecated names in 2 files\n", partly.stderr);
+    const refused = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", "src/b.zig" });
+    defer refused.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, refused.term);
+    try std.testing.expectEqualStrings(
+        \\zigdep: src/b.zig: 1 use of std.mem.lastIndexOf, and deprecated.baseline holds 0
+        \\zigdep: deprecated.baseline is not written: it would hold 1 more use than it does. Fix what was added, or let it in with --update-baseline --raise
+        \\
+    , refused.stderr);
+    const unchanged = try tmp.dir.readFileAlloc(io, "deprecated.baseline", gpa, .limited(1 << 16));
+    defer gpa.free(unchanged);
+    try std.testing.expectEqualStrings(held, unchanged);
+
+    // Taken down over one file, it keeps what it holds for the others.
+    const down = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", "src/a.zig" });
+    defer down.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, down.term);
+    try std.testing.expectEqualStrings("zigdep: wrote deprecated.baseline: 1 use of deprecated names in 1 file\n", down.stderr);
+
+    // --raise lets more in, said by the person who runs it.
+    const raised = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", "--raise", "src/b.zig" });
+    defer raised.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, raised.term);
+    try std.testing.expectEqualStrings("zigdep: wrote deprecated.baseline: 2 uses of deprecated names in 2 files\n", raised.stderr);
 
     // A baseline that is not one is not checked against.
     try tmp.dir.writeFile(io, .{ .sub_path = "deprecated.baseline", .data = "# mine\nsrc/a.zig std.mem.indexOf 1\n" });
@@ -1170,6 +1228,8 @@ test "parseArgs: --check and --update-baseline" {
     try std.testing.expectEqualStrings("--check reads the baseline and --update-baseline writes it: give one", (try parseArgs(arena, &.{ "--check", "--update-baseline", "src" })).usage_error);
     try std.testing.expectEqualStrings("--dry-run writes and reports nothing, so it does not go with --check or --update-baseline", (try parseArgs(arena, &.{ "--fix", "--dry-run", "--check", "src" })).usage_error);
     try std.testing.expectEqualStrings("--update-baseline writes all a file has: it does not go with --only or --removed-by", (try parseArgs(arena, &.{ "--update-baseline", "--only", "std.mem", "src" })).usage_error);
+    try std.testing.expect((try parseArgs(arena, &.{ "--update-baseline", "--raise", "src" })).run.raise);
+    try std.testing.expectEqualStrings("--raise goes with --update-baseline: it lets the baseline hold more than it did", (try parseArgs(arena, &.{ "--check", "--raise", "src" })).usage_error);
 }
 
 test "parseArgs: --fix, and --dry-run with it" {
