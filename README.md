@@ -113,7 +113,10 @@ there, and 0 if every one is a name to write.
 For a std path, `history:` says which releases from 0.11.0 had it, from
 when they marked it deprecated and what they said to use, and the release
 it was gone from: read from the std of every release when zigdep was
-built, so it answers for a name the Zig in use no longer has.
+built, so it answers for a name the Zig in use no longer has. Where a name
+went with no word from std of what replaced it (`std.io.getStdOut`,
+`std.fs.cwd`), what the release notes say is added, from a list the tests
+hold to the history.
 
 `zigdep --fix` rewrites a use only where the code keeps its meaning:
 

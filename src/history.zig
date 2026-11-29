@@ -65,6 +65,13 @@ pub const Table = struct {
         return table.entries[at];
     }
 
+    /// Whether the table has `path` in the newest release. A path in
+    /// every release and never marked is not held: false for it too.
+    pub fn inNewest(table: Table, path: []const u8) bool {
+        const entry = table.find(path) orelse return false;
+        return entry.spans[entry.spans.len - 1].last == table.releases.len - 1;
+    }
+
     /// Whether what was under `path` in `release` is not all known: a
     /// container above it re-exported another's declarations.
     pub fn reexported(table: Table, release: u8, path: []const u8) bool {
@@ -233,28 +240,78 @@ pub fn load(arena: Allocator) DecodeError!Table {
     return decode(arena, try inflate(arena, embedded));
 }
 
+/// What took the place of a path that went with no marker naming a
+/// replacement, as the release notes or std's source say: one entry of
+/// `history_overlay.zon`.
+pub const Said = struct {
+    path: []const u8,
+    /// A path in the newest release, or words.
+    use: []const u8,
+    /// `path` is a namespace that was renamed `use`: what was under it is
+    /// under `use`, where the newest release has it.
+    moved: bool = false,
+    /// Where it is said.
+    source: []const u8,
+};
+
+pub const overlay: []const Said = @import("history_overlay.zon");
+
+/// What the overlay says to write in place of `path`, gone with nothing
+/// of its own to say so: `use` and the rest of the path after it, for a
+/// path under a namespace that moved, when the newest release has that.
+pub fn instead(table: Table, path: []const u8) ?struct { use: []const u8, rest: []const u8 } {
+    var under: ?struct { use: []const u8, rest: []const u8 } = null;
+    var longest: usize = 0;
+    for (overlay) |said| {
+        if (std.mem.eql(u8, said.path, path)) return .{ .use = said.use, .rest = "" };
+        if (!said.moved or said.path.len <= longest) continue;
+        const rest = std.mem.cutPrefix(u8, path, said.path) orelse continue;
+        if (rest.len == 0 or rest[0] != '.') continue;
+        longest = said.path.len;
+        under = .{ .use = said.use, .rest = rest };
+    }
+    const found = under orelse return null;
+    // Only where the newest release has it: the new namespace is younger
+    // than the history, so all it has is in the table.
+    var buffer: [256]u8 = undefined;
+    const moved = std.mem.print(&buffer, "{s}{s}", .{ found.use, found.rest }) catch return null;
+    if (!table.inNewest(moved)) return null;
+    return .{ .use = found.use, .rest = found.rest };
+}
+
 /// Writes what `table` holds of `path` as a line of `zigdep explain`:
 /// the releases it was in, from when they marked it deprecated and what
 /// they said to use, and the release it was gone from. Nothing when the
 /// table holds nothing of it. Returns whether it wrote.
 pub fn describe(w: *Writer, table: Table, path: []const u8) Writer.Error!bool {
     const entry = table.find(path) orelse return false;
-    const newest = table.releases.len - 1;
     try w.writeAll("  history: ");
     for (entry.spans, 0..) |span, i| {
         if (i > 0) try w.writeAll("; ");
-        try w.print("in {s}", .{table.releases[span.first]});
-        if (span.first == 0) try w.writeAll(" or before");
-        if (span.last != span.first) try w.print(" to {s}", .{if (span.last == newest) "now" else table.releases[span.last]});
-        if (span.since) |since| try w.print(", deprecated from {s}", .{table.releases[since]});
-        if (span.since != null or span.compile_error != null) {
-            if (span.replacement orelse span.reason) |instead| try w.print(" (use {s})", .{instead});
+        try writeSpan(w, table, span);
+        // What the release notes say took its place, when std did not.
+        const gone = span.last != table.releases.len - 1;
+        if (i == entry.spans.len - 1 and gone and span.replacement == null and span.reason == null) {
+            if (instead(table, path)) |said| try w.print(" (use {s}{s})", .{ said.use, said.rest });
         }
-        if (span.compile_error) |from| try w.print(", a compile error from {s}", .{table.releases[from]});
-        if (span.last != newest) try w.print("; gone in {s}", .{table.releases[span.last + 1]});
     }
-    try w.print(" (of the releases from {s} to {s})\n", .{ table.releases[0], table.releases[newest] });
+    try w.print(" (of the releases from {s} to {s})\n", .{ table.releases[0], table.releases[table.releases.len - 1] });
     return true;
+}
+
+/// One span of `describe`'s line: the releases, from when they deprecated
+/// the path and what they said to use, and the release it was gone from.
+fn writeSpan(w: *Writer, table: Table, span: Span) Writer.Error!void {
+    const newest = table.releases.len - 1;
+    try w.print("in {s}", .{table.releases[span.first]});
+    if (span.first == 0) try w.writeAll(" or before");
+    if (span.last != span.first) try w.print(" to {s}", .{if (span.last == newest) "now" else table.releases[span.last]});
+    if (span.since) |since| try w.print(", deprecated from {s}", .{table.releases[since]});
+    if (span.since != null or span.compile_error != null) {
+        if (span.replacement orelse span.reason) |use| try w.print(" (use {s})", .{use});
+    }
+    if (span.compile_error) |from| try w.print(", a compile error from {s}", .{table.releases[from]});
+    if (span.last != newest) try w.print("; gone in {s}", .{table.releases[span.last + 1]});
 }
 
 test "describe: the spans, from when it was deprecated and what to use, and when it went" {
@@ -366,4 +423,89 @@ test "the embedded table: a namespace's other name has what is under it" {
     try std.testing.expectEqual(0, mode.spans[0].first);
     try std.testing.expectEqual(table.releases.len - 1, mode.spans[0].last);
     try std.testing.expectEqualStrings("0.17.0", table.releases[mode.spans[0].since.?]);
+}
+
+test "the overlay: each path one the history has gone with nothing to say, and what it says to use there in the newest release" {
+    const test_options = @import("test_options");
+    const zig_env = @import("zig_env.zig");
+    const Index = @import("index.zig").Index;
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const table = try load(arena);
+    // A path in every release is not in the table: the installed std
+    // says whether it is there.
+    const found = try zig_env.find(gpa, arena, io, .{ .zig_exe = test_options.zig_exe });
+    var std_dir = try std.Io.Dir.cwd().openDir(io, found.std_dir, .{});
+    defer std_dir.close(io);
+    var index: Index = .init(gpa, .{ .dir = .{ .io = io, .dir = std_dir } });
+    defer index.deinit();
+    const root = (try index.addModule("std", "std.zig")).?;
+
+    var ok = true;
+    for (overlay, 0..) |said, n| {
+        if (n > 0 and std.mem.order(u8, overlay[n - 1].path, said.path) != .lt) {
+            std.debug.print("history_overlay.zon: {s} is not after {s}\n", .{ said.path, overlay[n - 1].path });
+            ok = false;
+        }
+        const entry = table.find(said.path) orelse {
+            std.debug.print("history_overlay.zon: {s} is not in the history\n", .{said.path});
+            ok = false;
+            continue;
+        };
+        const last = entry.spans[entry.spans.len - 1];
+        if (last.last == table.releases.len - 1) {
+            std.debug.print("history_overlay.zon: {s} is in the newest release: it is not gone\n", .{said.path});
+            ok = false;
+        }
+        // A moved namespace is there for what is under it.
+        if (!said.moved) if (last.replacement orelse last.reason) |own| {
+            std.debug.print("history_overlay.zon: {s}: the history says {s} of its own, so the entry is not needed\n", .{ said.path, own });
+            ok = false;
+        };
+        if (!std.mem.startsWith(u8, said.use, "std.")) continue;
+        const there = if (said.moved) movedThere(table, said.use) else table.inNewest(said.use) or try resolves(&index, root, said.use);
+        if (!there) {
+            std.debug.print("history_overlay.zon: {s}: the newest release has no {s}\n", .{ said.path, said.use });
+            ok = false;
+        }
+    }
+    try std.testing.expect(ok);
+    try std.testing.expect(overlay.len >= 60);
+}
+
+/// Whether the namespace `use`, which a moved entry names, is younger
+/// than the history and in its newest release: so that the table holds
+/// all that is under it.
+fn movedThere(table: Table, use: []const u8) bool {
+    const entry = table.find(use) orelse return false;
+    return entry.spans[0].first > 0 and table.inNewest(use);
+}
+
+/// Whether `path`, a std path, resolves in the std whose root is `root`.
+fn resolves(index: anytype, root: anytype, path: []const u8) !bool {
+    var names: [32][]const u8 = undefined;
+    var n: usize = 0;
+    var it = std.mem.splitScalar(u8, path["std.".len..], '.');
+    while (it.next()) |name| : (n += 1) names[n] = name;
+    var out: [32]@import("index.zig").DeclId = undefined;
+    return try index.resolve(root, names[0..n], true, &out) == n;
+}
+
+test "instead: an entry of its own, and a path under a namespace that moved where the newest release has it" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const table = try load(arena_state.allocator());
+    const getStdOut = instead(table, "std.io.getStdOut").?;
+    try std.testing.expectEqualStrings("std.Io.File.stdout", getStdOut.use);
+    try std.testing.expectEqualStrings("", getStdOut.rest);
+    // std.fs.File.reader went in 0.16.0 with no word of its own:
+    // std.Io.File.reader is where it is now.
+    const reader = instead(table, "std.fs.File.reader").?;
+    try std.testing.expectEqualStrings("std.Io.File", reader.use);
+    try std.testing.expectEqualStrings(".reader", reader.rest);
+    try std.testing.expectEqual(null, instead(table, "std.fs.File.nothingLikeThis"));
+    try std.testing.expectEqual(null, instead(table, "std.mem.split"));
 }
