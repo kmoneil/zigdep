@@ -96,6 +96,31 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&complexity.step);
     test_step.dependOn(&fmt.step);
 
+    // `zig build history`: the table of what each release's std had, read
+    // from what tools/fetch-std put in _std/. `zig build history -- --stats`
+    // says per release what was read.
+    const history_gen = b.addExecutable(.{
+        .name = "history-gen",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/history_gen.zig"),
+            .target = b.graph.host,
+            .optimize = .safe,
+        }),
+    });
+    const history = b.addRunArtifact(history_gen);
+    history.setCwd(b.path("."));
+    history.addArgs(&.{ "_std", "tools/zig-versions.zon", "src/history.bin" });
+    history.addPassthruArgs();
+    history.has_side_effects = true;
+    b.step("history", "Read every release's std in _std/ into the history table").dependOn(&history.step);
+    // `zig build history-check`: fails when src/history.bin is not what
+    // _std/ gives, for CI to hold the committed table to its sources.
+    const history_check = b.addRunArtifact(history_gen);
+    history_check.setCwd(b.path("."));
+    history_check.addArgs(&.{ "_std", "tools/zig-versions.zon", "src/history.bin", "--check" });
+    history_check.has_side_effects = true;
+    b.step("history-check", "Fail when src/history.bin is not what _std/ gives").dependOn(&history_check.step);
+
     // `zig build release`: every release binary, built safe so the checks
     // that make a crash a report rather than a wrong answer stay in, into
     // zig-out/release/.

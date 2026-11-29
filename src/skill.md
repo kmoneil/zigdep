@@ -36,7 +36,11 @@ is not deprecated, or what to use, when it goes, where it is declared and
 its doc comment, or that this Zig has no such name. It takes paths from
 `std` and `builtin`, and builtin functions: `zigdep explain
 std.fs.path.join @intFromEnum`. It exits 1 if a name given is deprecated,
-gone or not there, and 0 if every one is a name to write.
+gone or not there, and 0 if every one is a name to write. For a std path
+it adds a `history:` line: which releases from 0.11.0 had the name, from
+when they deprecated it and what they said to use, and when it went. So
+a name you remember and this Zig has not is told when it went, and what
+took its place where std said.
 
 ## The loop
 

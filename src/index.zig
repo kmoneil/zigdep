@@ -25,6 +25,8 @@ const Node = Ast.Node;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
+const mend = @import("mend.zig");
+
 pub const FileId = enum(u32) { _ };
 pub const ContainerId = enum(u32) { _ };
 pub const DeclId = enum(u32) { _ };
@@ -116,6 +118,13 @@ pub const Index = struct {
     given: std.StringHashMapUnmanaged([:0]const u8) = .empty,
     /// The files that were there and did not parse.
     unparsed: usize = 0,
+    /// Read a file of an older Zig that does not parse as it is, mended
+    /// (`mend.zig`): for the history, which reads every release's std.
+    tolerant: bool = false,
+    /// With `tolerant`, how many files parsed only once mended, and the
+    /// paths of those that did not parse even then.
+    mended: usize = 0,
+    unreadable: std.ArrayList([]const u8) = .empty,
 
     pub const Error = Allocator.Error || Io.Cancelable;
 
@@ -498,9 +507,15 @@ pub const Index = struct {
             },
         };
         var tree = try Ast.parse(gpa, text, .{});
+        if (tree.errors.len > 0 and index.tolerant) {
+            tree.deinit(gpa);
+            tree = try Ast.parse(gpa, try mend.mend(arena, text), .{});
+            if (tree.errors.len == 0) index.mended += 1;
+        }
         if (tree.errors.len > 0) {
             tree.deinit(gpa);
             index.unparsed += 1;
+            if (index.tolerant) try index.unreadable.append(arena, key);
             return null;
         }
         const id: FileId = @fromBackingInt(@intCast(index.files.items.len));

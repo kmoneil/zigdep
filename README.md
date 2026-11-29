@@ -90,21 +90,30 @@ std.Build.Step.Run.StdIo.zig_test -> std.Build.Step.Run.StdIo.protocol
 std.Build.Step.Run.addArtifactArg -> std.Build.Step.Run.addArtifactArg2
 std.Build.Step.Run.addDecoratedDirectoryArg -> std.Build.Step.Run.addDirectoryArg2
 (twelve more)
-$ zigdep explain std.builtin.OptimizeMode @intFromEnum std.mem.find
+$ zigdep explain std.builtin.OptimizeMode @intFromEnum std.mem.find std.mem.split
 std.builtin.OptimizeMode: deprecated in Zig 0.17.1
   use: std.lang.Optimize
   removal: to be removed after 0.18.0
   declared: /usr/lib/zig/std/lang.zig:109
   doc:
     Deprecated, to be removed after 0.18.0
+  history: in 0.11.0 or before to now, deprecated from 0.17.0 (use std.lang.Optimize) (of the releases from 0.11.0 to 0.17.1)
 @intFromEnum: deprecated in Zig 0.17.1
   use: @backingInt or @bitCast
   zig fmt: rewrites it to @backingInt
 std.mem.find: not deprecated in Zig 0.17.1
+  history: in 0.16.0 to now (of the releases from 0.11.0 to 0.17.1)
+std.mem.split: Zig 0.17.1 has no `split` in `std.mem`
+  history: in 0.11.0 or before to 0.14.1, deprecated from 0.11.0 (use std.mem.splitSequence), a compile error from 0.14.0; gone in 0.15.1 (of the releases from 0.11.0 to 0.17.1)
 ```
 
 `zigdep explain` exits 1 if a name it was given is deprecated, gone or not
 there, and 0 if every one is a name to write.
+
+For a std path, `history:` says which releases from 0.11.0 had it, from
+when they marked it deprecated and what they said to use, and the release
+it was gone from: read from the std of every release when zigdep was
+built, so it answers for a name the Zig in use no longer has.
 
 `zigdep --fix` rewrites a use only where the code keeps its meaning:
 

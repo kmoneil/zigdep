@@ -10,6 +10,7 @@ const baseline = @import("baseline.zig");
 const check = @import("check.zig");
 const diff = @import("diff.zig");
 const fix = @import("fix.zig");
+const history = @import("history.zig");
 const Index = @import("index.zig").Index;
 const query = @import("query.zig");
 const report = @import("report.zig");
@@ -496,8 +497,17 @@ fn answerAsk(arena: std.mem.Allocator, world: *World, zig: query.Zig, ask: Ask, 
         },
         .explain => |names| {
             var fine = true;
+            // Read the first time a name is one it could hold.
+            var table: ?history.Table = null;
             for (names) |name| {
                 if (!try query.explain(arena, world, zig, name, out)) fine = false;
+                if (!std.mem.startsWith(u8, name, "std.")) continue;
+                if (table == null) table = history.load(arena) catch |err| switch (err) {
+                    error.OutOfMemory => |e| return e,
+                    // A build with a broken table says nothing of history.
+                    error.NotAHistory => continue,
+                };
+                _ = try history.describe(out, table.?, name);
             }
             return fine;
         },
@@ -1653,25 +1663,30 @@ test "list and explain say what the zig's own std says, and explain exits 1 for 
     try std.testing.expectEqualStrings("std.mem.indexOf -> std.mem.find\n", listed.stdout);
     try std.testing.expectEqualStrings("", listed.stderr);
 
-    const fine = try runIn(gpa, io, tmp.dir, &.{ "explain", "std.mem.find", "@intCast" });
+    // A name every release had, never marked, has no history to tell.
+    const fine = try runIn(gpa, io, tmp.dir, &.{ "explain", "std.mem.eql", "@intCast" });
     defer fine.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, fine.term);
-    try std.testing.expectEqualStrings(try arena.print("std.mem.find: not deprecated in Zig {s}\n@intCast: not deprecated in Zig {s}\n", .{ version, version }), fine.stdout);
+    try std.testing.expectEqualStrings(try arena.print("std.mem.eql: not deprecated in Zig {s}\n@intCast: not deprecated in Zig {s}\n", .{ version, version }), fine.stdout);
 
-    const old = try runIn(gpa, io, tmp.dir, &.{ "explain", "std.mem.find", "builtin.os", "std.nothing" });
+    // The history, of the releases zigdep was built with, whatever the Zig.
+    const old = try runIn(gpa, io, tmp.dir, &.{ "explain", "std.mem.find", "builtin.os", "std.mem.split", "std.nothing" });
     defer old.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, old.term);
     try std.testing.expectEqualStrings(try arena.print(
         \\std.mem.find: not deprecated in Zig {s}
+        \\  history: in 0.16.0 to now (of the releases from 0.11.0 to 0.17.1)
         \\builtin.os: deprecated in Zig {s}
         \\  use: builtin.target.os
         \\  removal: to be removed in 0.18.0
         \\  declared: in the `builtin` module the compiler writes
         \\  doc:
         \\    Deprecated; to be removed in 0.18.0. Use `target.os` instead.
+        \\std.mem.split: Zig {s} has no `split` in `std.mem`
+        \\  history: in 0.11.0 or before to 0.14.1, deprecated from 0.11.0 (use std.mem.splitSequence), a compile error from 0.14.0; gone in 0.15.1 (of the releases from 0.11.0 to 0.17.1)
         \\std.nothing: Zig {s} has no `nothing` in `std`
         \\
-    , .{ version, version, version }), old.stdout);
+    , .{ version, version, version, version }), old.stdout);
 
     const usage_error = try runIn(gpa, io, tmp.dir, &.{"explain"});
     defer usage_error.deinit(gpa);
@@ -1707,8 +1722,11 @@ test {
     _ = @import("docs.zig");
     _ = @import("fix.zig");
     _ = @import("golden.zig");
+    _ = @import("history.zig");
+    _ = @import("history_gen.zig");
     _ = @import("index.zig");
     _ = @import("markers.zig");
+    _ = @import("mend.zig");
     _ = @import("query.zig");
     _ = @import("report.zig");
     _ = @import("skill.zig");
