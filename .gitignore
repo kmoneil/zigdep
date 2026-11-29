@@ -36,3 +36,5 @@ zig-pkg/
 # Scratch corpus: the wild clones, and this machine's own trees.
 .wild/
 corpus.txt
+# Every release's std, for the history: tools/fetch-std fills it.
+_std/

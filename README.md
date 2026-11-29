@@ -243,6 +243,12 @@ the resolver. Before a release, `scripts/read-sample.sh` picks fifty
 findings at random, exact and inferred, each with the lines above it, to
 be read by hand and marked right or wrong.
 
+`tools/fetch-std` fetches the standard library of every release
+`tools/zig-versions.zon` names into `_std/<version>/`, each tarball
+checked against the SHA-256 pinned there before anything in it is read,
+for the history of what each release had. `--master` adds the newest
+master build.
+
 `test/cases/` holds the cases, in the form of the Zig compiler's own: source,
 then `// error` and the findings expected, or `// compile`. Each is compiled
 too: one under `deprecated/` has to compile. `test/golden/` holds how every

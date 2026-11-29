@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Fetches the standard library of each Zig release tools/zig-versions.zon
+# names into _std/<version>/, for the history: std/ and langref.html.in,
+# so that `zigdep --zig-lib-dir _std/<version>` reads that release's std.
+#
+#   tools/fetch-std [--master] [--manifest <file>]
+#
+# A tarball is downloaded once, into _std/.tarballs/, and checked against
+# the manifest's SHA-256 before anything in it is read, every run it is
+# used. Its entries are listed, and it is refused whole if one is
+# absolute or has a `..` in it, if they are not all under one directory,
+# or if one to be unpacked is a link. Only lib/std/ and
+# doc/langref.html.in are unpacked (a source tarball has the language
+# reference's template, not the page built from it), into a fresh
+# directory that then takes the release's name. A release already there
+# from the same tarball is left as it is. Nothing unpacked is run.
+#
+# --master also fetches the newest master build into _std/master/, with
+# its version in _std/master/VERSION. It is not pinned: the hash it is
+# checked against is index.json's, read the same run.
+#
+# Exit status: 0 when every release is there; 1 when one could not be
+# fetched or was refused, each named on stderr; 2 on a usage error, a
+# manifest line this script cannot read, or a tool missing.
+set -euo pipefail
+
+usage() {
+	echo "usage: tools/fetch-std [--master] [--manifest <file>]" >&2
+	exit 2
+}
+
+root=$(git rev-parse --show-toplevel)
+manifest=$root/tools/zig-versions.zon
+master=false
+while [ $# -gt 0 ]; do
+	case $1 in
+	--master) master=true && shift ;;
+	--manifest)
+		[ $# -ge 2 ] || usage
+		manifest=$2 && shift 2
+		;;
+	*) usage ;;
+	esac
+done
+
+for tool in curl tar; do
+	command -v "$tool" >/dev/null || {
+		echo "fetch-std: needs $tool" >&2
+		exit 2
+	}
+done
+if command -v sha256sum >/dev/null; then
+	sha256() { sha256sum "$1" | cut -d' ' -f1; }
+elif command -v shasum >/dev/null; then
+	sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+else
+	echo "fetch-std: needs sha256sum or shasum" >&2
+	exit 2
+fi
+
+out=$root/_std
+mkdir -p "$out/.tarballs"
+status=0
+
+# The one directory every entry of tarball $1 is under, on stdout. Fails,
+# having said why, when an entry is absolute, has a `..`, or is elsewhere.
+top_of() {
+	local top
+	tar -tJf "$1" >"$work/list" || {
+		echo "fetch-std: $1: not a tarball tar can list" >&2
+		return 1
+	}
+	if grep -qE '^/|(^|/)\.\.(/|$)' "$work/list"; then
+		echo "fetch-std: $1: refused: an entry is absolute or has a '..' in it:" >&2
+		grep -E '^/|(^|/)\.\.(/|$)' "$work/list" | head -3 | sed 's/^/  /' >&2
+		return 1
+	fi
+	top=$(cut -d/ -f1 "$work/list" | sort -u)
+	if [ "$(printf '%s\n' "$top" | wc -l)" -ne 1 ] || [ -z "$top" ]; then
+		echo "fetch-std: $1: refused: its entries are not under one directory" >&2
+		return 1
+	fi
+	echo "$top"
+}
+
+# Unpacks std and the language reference's template of tarball $1, whose
+# SHA-256 is $2, into $out/$3, a release's name. Fails, having said why,
+# when the tarball is refused. Called where `set -e` does not hold, so
+# each step says whether it worked.
+unpack() {
+	local tarball=$1 hash=$2 name=$3 top stage
+	local members=("lib/std" "doc/langref.html.in")
+	top=$(top_of "$tarball") || return 1
+	if ! tar -tvJf "$tarball" "${members[@]/#/$top/}" >"$work/members" 2>/dev/null; then
+		echo "fetch-std: $tarball: refused: it has no $top/lib/std or no $top/doc/langref.html.in" >&2
+		return 1
+	fi
+	if grep -q '^[lh]' "$work/members"; then
+		echo "fetch-std: $tarball: refused: a link among what is unpacked" >&2
+		return 1
+	fi
+	stage=$(mktemp -d "$out/.stage.XXXXXX") || return 1
+	if ! tar -xJf "$tarball" -C "$stage" "${members[@]/#/$top/}"; then
+		echo "fetch-std: $tarball: could not be unpacked" >&2
+		rm -rf "$stage"
+		return 1
+	fi
+	if [ -n "$(find "$stage" -type l)" ]; then
+		echo "fetch-std: $tarball: refused: a link among what is unpacked" >&2
+		rm -rf "$stage"
+		return 1
+	fi
+	if ! { mkdir "$stage/release" &&
+		mv "$stage/$top/lib/std" "$stage/release/std" &&
+		mv "$stage/$top/doc/langref.html.in" "$stage/release/langref.html.in" &&
+		echo "$hash" >"$stage/release/SHA256" &&
+		rm -rf "${out:?}/$name" &&
+		mv "$stage/release" "$out/$name"; }; then
+		echo "fetch-std: $name: could not be put in $out/$name" >&2
+		rm -rf "$stage"
+		return 1
+	fi
+	rm -rf "$stage"
+}
+
+# Fetches release $1 from $2, checked against SHA-256 $3, unless it is
+# there already from the same tarball.
+fetch() {
+	local name=$1 url=$2 hash=$3 tarball got
+	if [ -f "$out/$name/std/std.zig" ] && [ "$(cat "$out/$name/SHA256" 2>/dev/null)" = "$hash" ]; then
+		return 0
+	fi
+	tarball=$out/.tarballs/$(basename "$url")
+	if [ ! -f "$tarball" ]; then
+		echo "fetch-std: $name: downloading $url" >&2
+		curl -fsSL --proto '=https' --tlsv1.2 -o "$tarball.part" "$url" || {
+			echo "fetch-std: $name: could not download $url" >&2
+			rm -f "$tarball.part"
+			return 1
+		}
+		mv "$tarball.part" "$tarball"
+	fi
+	got=$(sha256 "$tarball")
+	if [ "$got" != "$hash" ]; then
+		echo "fetch-std: $name: refused: $tarball has SHA-256 $got, and the manifest says $hash. Delete it to download it again" >&2
+		return 1
+	fi
+	unpack "$tarball" "$hash" "$name" || return 1
+	echo "fetch-std: $name: $(find "$out/$name/std" -name '*.zig' | wc -l | tr -d ' ') .zig files in $out/$name/std" >&2
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# One release a line, as the manifest's header says.
+entry='^ *\.\{ \.version = "([0-9]+\.[0-9]+\.[0-9]+)", \.url = "(https://ziglang\.org/download/[^"]+\.tar\.xz)", \.sha256 = "([0-9a-f]{64})" \},$'
+n=0
+while IFS= read -r line || [ -n "$line" ]; do
+	case $line in "" | "//"* | ".{" | "}") continue ;; esac
+	if ! printf '%s\n' "$line" | grep -qE "$entry"; then
+		echo "fetch-std: $manifest: not a line this script reads: $line" >&2
+		exit 2
+	fi
+	version=$(printf '%s\n' "$line" | sed -E "s|$entry|\\1|")
+	url=$(printf '%s\n' "$line" | sed -E "s|$entry|\\2|")
+	hash=$(printf '%s\n' "$line" | sed -E "s|$entry|\\3|")
+	n=$((n + 1))
+	fetch "$version" "$url" "$hash" || status=1
+done <"$manifest"
+[ "$n" -gt 0 ] || {
+	echo "fetch-std: $manifest names no release" >&2
+	exit 2
+}
+
+if $master; then
+	command -v jq >/dev/null || {
+		echo "fetch-std: --master needs jq" >&2
+		exit 2
+	}
+	if curl -fsSL --proto '=https' --tlsv1.2 -o "$work/index.json" https://ziglang.org/download/index.json; then
+		version=$(jq -r '.master.version' "$work/index.json")
+		url=$(jq -r '.master.src.tarball' "$work/index.json")
+		hash=$(jq -r '.master.src.shasum' "$work/index.json")
+		if printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+-dev\.[0-9]+\+[0-9a-f]+$' &&
+			printf '%s\n' "$url" | grep -qE '^https://ziglang\.org/builds/zig-[^/"]+\.tar\.xz$' &&
+			printf '%s\n' "$hash" | grep -qE '^[0-9a-f]{64}$'; then
+			if fetch master "$url" "$hash"; then
+				echo "$version" >"$out/master/VERSION"
+			else
+				status=1
+			fi
+		else
+			echo "fetch-std: --master: index.json's master entry is not one this script reads" >&2
+			status=1
+		fi
+	else
+		echo "fetch-std: --master: could not download index.json" >&2
+		status=1
+	fi
+fi
+exit $status

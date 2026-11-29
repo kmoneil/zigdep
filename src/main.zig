@@ -1712,6 +1712,7 @@ test {
     _ = @import("query.zig");
     _ = @import("report.zig");
     _ = @import("skill.zig");
+    _ = @import("versions.zig");
     _ = @import("walk.zig");
     _ = @import("world.zig");
     _ = @import("zig_env.zig");
