@@ -1,0 +1,18 @@
+.{
+    .name = .zigdep,
+    .version = "0.1.0",
+    .fingerprint = 0x2ef9d8a06f102f01, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.17.1",
+    // No dependencies, by design: std.zig.Ast, the compiler's own parser, is
+    // the only parser.
+    .dependencies = .{},
+    // What a project that depends on zigdep gets: a file build.zig reads
+    // has to be listed here, or the dependency's build.zig does not compile.
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "README.md",
+        "LICENSE",
+    },
+}

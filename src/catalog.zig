@@ -1,0 +1,366 @@
+//! The catalog: every declaration the index reaches from its roots, by the
+//! path a user writes for it, and for each one std marks, what the marker
+//! says and what replaces it.
+//!
+//! A container's path is the shortest one of pub names that leads to it,
+//! and one through no deprecated name where there is one: `fs/path.zig` is
+//! `std.Io.Dir.path`, though `std.fs.path`, deprecated, is shorter.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+
+const index_zig = @import("index.zig");
+const Index = index_zig.Index;
+const ContainerId = index_zig.ContainerId;
+const DeclId = index_zig.DeclId;
+const markers = @import("markers.zig");
+const Marker = markers.Marker;
+
+pub const Root = struct { name: []const u8, container: ContainerId };
+
+/// What the marker on `id` says, if it has one. Allocated with `arena`.
+pub fn markerOf(arena: Allocator, index: *const Index, id: DeclId) Allocator.Error!?Marker {
+    if (index.tombstone(id)) |message| {
+        if (markers.readTombstone(message)) |marker| return marker;
+    }
+    if (!index.docHas(id, "deprecated")) return null;
+    return markers.read(arena, try index.doc(arena, id));
+}
+
+/// Whether a use of `id` is one to report: deprecated, or gone.
+fn marked(arena: Allocator, index: *const Index, id: DeclId) Allocator.Error!bool {
+    const marker = try markerOf(arena, index, id) orelse return false;
+    return marker.class == .deprecated or marker.class == .tombstone;
+}
+
+pub const Reach = struct {
+    paths: std.AutoHashMapUnmanaged(ContainerId, []const u8) = .empty,
+    /// The containers, in the order reached: nearest the roots first.
+    order: std.ArrayList(ContainerId) = .empty,
+
+    /// Walks every container a pub name leads to from `roots`. Reads every
+    /// file that takes. Allocated with `arena`.
+    pub fn build(arena: Allocator, index: *Index, roots: []const Root) Index.Error!Reach {
+        var reach: Reach = .{};
+        for (roots) |root| try reach.grow(arena, index, root);
+        return reach;
+    }
+
+    /// Walks on from one more root, a module read after the others: what
+    /// was reached before keeps its path.
+    pub fn grow(reach: *Reach, arena: Allocator, index: *Index, root: Root) Index.Error!void {
+        if (reach.paths.contains(root.container)) return;
+        var next = reach.order.items.len;
+        try reach.add(arena, root.container, root.name);
+        // What a marked name leads to is reached last, so that another
+        // name for the same container, if there is one, names it.
+        var later: std.ArrayList(DeclId) = .empty;
+        try reach.spread(arena, index, &next, &later);
+        for (later.items) |id| {
+            const to = try index.leadsTo(id) orelse continue;
+            if (reach.paths.contains(to)) continue;
+            try reach.add(arena, to, (try reach.pathOf(arena, index, id)).?);
+            try reach.spread(arena, index, &next, null);
+        }
+    }
+
+    fn add(reach: *Reach, arena: Allocator, id: ContainerId, path: []const u8) Allocator.Error!void {
+        try reach.paths.put(arena, id, path);
+        try reach.order.append(arena, id);
+    }
+
+    /// Reaches on from the containers in `order` from `next`, leaving what
+    /// a marked name leads to for `later` when there is one.
+    fn spread(reach: *Reach, arena: Allocator, index: *Index, next: *usize, later: ?*std.ArrayList(DeclId)) Index.Error!void {
+        while (next.* < reach.order.items.len) : (next.* += 1) {
+            const at = reach.order.items[next.*];
+            const prefix = reach.paths.get(at).?;
+            for (index.container(at).order) |id| {
+                const d = index.decl(id);
+                if (!d.is_pub or d.kind == .field) continue;
+                if (later) |list| if (try marked(arena, index, id)) {
+                    try list.append(arena, id);
+                    continue;
+                };
+                const to = try index.leadsTo(id) orelse continue;
+                if (reach.paths.contains(to)) continue;
+                try reach.add(arena, to, try arena.print("{s}.{s}", .{ prefix, d.name }));
+            }
+        }
+    }
+
+    /// The path to write for `id`: its container's, and its name. Null if
+    /// no pub path leads to its container.
+    pub fn pathOf(reach: *const Reach, arena: Allocator, index: *const Index, id: DeclId) Allocator.Error!?[]const u8 {
+        const d = index.decl(id);
+        const prefix = reach.paths.get(d.container) orelse return null;
+        return try arena.print("{s}.{s}", .{ prefix, d.name });
+    }
+};
+
+/// How much of a replacement, as a doc comment writes it, is a path the
+/// index knows.
+pub const Resolved = enum {
+    /// Every name: the text is the full path.
+    whole,
+    /// Its first names: the text is their full path and the rest as
+    /// written (`builtin.target.os`, `target` being a value).
+    part,
+    /// None of it, or it is no path (`@typeInfo`): the text is as written.
+    none,
+};
+
+pub const Replacement = struct { text: []const u8, resolved: Resolved };
+
+/// The replacement `written` in the doc comment of `id`, as a user would
+/// write it: `find` in mem.zig is `std.mem.find`, `Allocator.print` in
+/// fmt.zig is `std.mem.Allocator.print`, `.protocol` is the field beside
+/// `id`. Allocated with `arena`.
+pub fn replacement(arena: Allocator, index: *Index, reach: *const Reach, id: DeclId, written: []const u8) Index.Error!Replacement {
+    const as_written: Replacement = .{ .text = written, .resolved = .none };
+    const beside = std.mem.startsWith(u8, written, ".");
+    const text = if (beside) written[1..] else written;
+    if (!isPath(text)) return as_written;
+
+    var names = std.mem.splitScalar(u8, text, '.');
+    var at = firstNamed(index, index.decl(id).container, beside, &names) orelse return as_written;
+    var rest: []const u8 = names.rest();
+    while (names.next()) |name| {
+        const in = try index.leadsTo(at) orelse break;
+        at = index.member(in, name) orelse break;
+        rest = names.rest();
+    }
+    at = try publicName(index, at) orelse return as_written;
+    const path = try reach.pathOf(arena, index, at) orelse return as_written;
+    if (rest.len == 0) return .{ .text = path, .resolved = .whole };
+    return .{ .text = try arena.print("{s}.{s}", .{ path, rest }), .resolved = .part };
+}
+
+/// What to write in place of `id`, whose marker is `marker`. An alias is
+/// replaced by what it is a name for, whatever its doc comment says: std's
+/// `lastIndexOf` is `findLast`, and its comment says `find`. Anything else
+/// by the name its comment gives, if it gives one.
+pub fn replacementFor(arena: Allocator, index: *Index, reach: *const Reach, id: DeclId, marker: Marker) Index.Error!?Replacement {
+    if (try renamedTo(arena, index, id)) |target| {
+        if (try reach.pathOf(arena, index, target)) |path| return .{ .text = path, .resolved = .whole };
+    }
+    const written = marker.replacement orelse return null;
+    return try replacement(arena, index, reach, id, written);
+}
+
+/// For an alias, the declaration it is a name for: past any alias that
+/// is itself marked, or that its file keeps to itself. Null if `id` is no
+/// alias, or what it names in the end is marked too, as
+/// `bit_set.DynamicBitSet` names `DynamicManaged`.
+pub fn renamedTo(arena: Allocator, index: *Index, id: DeclId) Index.Error!?DeclId {
+    var at = try index.aliasOf(id) orelse return null;
+    for (0..8) |_| {
+        if (index.decl(at).is_pub and !try marked(arena, index, at)) return at;
+        at = try index.aliasOf(at) orelse return null;
+    }
+    return null;
+}
+
+/// The declaration a replacement's first name is, taking that name from
+/// `names`: a field beside the marked one when `beside`, else a name code
+/// in `scope` sees, else a member of a module named outright (`std.Io`
+/// where the file has no `std` of its own), which takes the second too.
+fn firstNamed(index: *const Index, scope: ContainerId, beside: bool, names: *std.mem.SplitIterator(u8, .scalar)) ?DeclId {
+    const first = names.next().?;
+    if (beside) return index.member(scope, first);
+    if (index.lookup(scope, first)) |found| return found;
+    const root = index.module(first) orelse return null;
+    return index.member(root, names.next() orelse return null);
+}
+
+/// `id`, or what it is a name for when the file keeps it to itself
+/// (`const Allocator = std.mem.Allocator;`).
+fn publicName(index: *Index, id: DeclId) Index.Error!?DeclId {
+    var at = id;
+    for (0..8) |_| {
+        if (index.decl(at).is_pub) return at;
+        at = try index.aliasOf(at) orelse return null;
+    }
+    return null;
+}
+
+/// Whether `text` is names joined by dots, and nothing else.
+pub fn isPath(text: []const u8) bool {
+    if (text.len == 0) return false;
+    var names = std.mem.splitScalar(u8, text, '.');
+    while (names.next()) |name| {
+        if (name.len == 0 or std.ascii.isDigit(name[0])) return false;
+        for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    }
+    return true;
+}
+
+pub const Entry = struct {
+    path: []const u8,
+    marker: Marker,
+    /// What to write in its place, as a user would write it.
+    replacement: ?Replacement,
+    /// Another name for a declaration: the same value under this name.
+    alias: bool,
+    /// For an alias whose doc comment names something other than what it
+    /// is an alias of: what the comment names.
+    doc_says: ?[]const u8,
+    /// Where it is declared. The line is 0 for a file in no directory,
+    /// whose lines are not every host's.
+    file: []const u8,
+    line: usize,
+};
+
+/// Every marked declaration in `reach`, sorted by path. Allocated with
+/// `arena`.
+pub fn entries(arena: Allocator, index: *Index, reach: *const Reach) Index.Error![]Entry {
+    var all: std.ArrayList(Entry) = .empty;
+    for (reach.order.items) |at| {
+        for (index.container(at).order) |id| {
+            if (!index.decl(id).is_pub) continue;
+            const marker = try markerOf(arena, index, id) orelse continue;
+            const instead = if (marker.class == .deprecated) try replacementFor(arena, index, reach, id, marker) else null;
+            const by_doc = if (marker.class == .deprecated and marker.replacement != null) try replacement(arena, index, reach, id, marker.replacement.?) else null;
+            try all.append(arena, .{
+                .path = (try reach.pathOf(arena, index, id)).?,
+                .marker = marker,
+                .replacement = instead,
+                .alias = try index.aliasOf(id) != null,
+                .doc_says = if (by_doc) |doc| (if (!std.mem.eql(u8, doc.text, instead.?.text)) doc.text else null) else null,
+                .file = index.fileOf(id).path,
+                // The `builtin` module's lines are the host's: its list of
+                // CPU features is as long as the CPU has features.
+                .line = if (index.isGiven(id)) 0 else index.line(id),
+            });
+        }
+    }
+    std.mem.sort(Entry, all.items, {}, struct {
+        fn before(_: void, a: Entry, b: Entry) bool {
+            return std.mem.order(u8, a.path, b.path) == .lt;
+        }
+    }.before);
+    return all.items;
+}
+
+/// One line of the golden list: the path, how the marker is read, what
+/// replaces it and how much of that resolved, when it goes, whether it is
+/// an alias, and where it is declared. A `-` for what is not there.
+pub fn writeEntry(w: *Io.Writer, entry: Entry) Io.Writer.Error!void {
+    try w.print("{s}\t{t}\t", .{ entry.path, entry.marker.class });
+    if (entry.replacement) |r| try w.print("{s}\t{t}\t", .{ r.text, r.resolved }) else try w.writeAll("-\t-\t");
+    if (entry.marker.removal) |r| try w.print("{t} {s}\t", .{ r.when, r.version }) else try w.writeAll("-\t");
+    try w.writeAll(if (entry.alias) "alias" else "-");
+    if (entry.doc_says) |doc| try w.print(", its doc says {s}", .{doc});
+    try w.print("\t{s}", .{entry.file});
+    if (entry.line > 0) try w.print(":{d}", .{entry.line});
+    try w.writeByte('\n');
+}
+
+const fixture = [_]index_zig.Source.MemoryFile{
+    .{ .path = "std.zig", .text =
+    \\pub const fs = @import("fs.zig");
+    \\pub const mem = @import("mem.zig");
+    \\pub const fmt = @import("fmt.zig");
+    \\pub const Io = @import("Io.zig");
+    \\pub const lang = @import("lang.zig");
+    \\/// Deprecated; use `lang`.
+    \\///
+    \\/// To be removed after Zig 0.17.0.
+    \\pub const builtin = lang;
+    \\pub const meta = struct {
+    \\    pub const fields = @compileError("deprecated in favor of @typeInfo");
+    \\};
+    \\
+    },
+    .{ .path = "fs.zig", .text =
+    \\/// Deprecated, use `std.Io.Dir.path`.
+    \\pub const path = @import("fs/path.zig");
+    \\/// Deprecated, use `std.nowhere.at_all`.
+    \\pub const lost = 1;
+    \\
+    },
+    .{ .path = "fs/path.zig", .text =
+    \\/// Deprecated in favor of `resolveAlloc`.
+    \\pub const resolve = resolveAlloc;
+    \\pub fn resolveAlloc() void {}
+    \\
+    },
+    .{ .path = "Io.zig", .text =
+    \\const std = @import("std");
+    \\pub const Dir = struct {
+    \\    pub const path = std.fs.path;
+    \\};
+    \\
+    },
+    .{ .path = "mem.zig", .text =
+    \\pub const Allocator = struct {
+    \\    pub fn print() void {}
+    \\};
+    \\/// Deprecated in favor of `find`.
+    \\pub const indexOf = find;
+    \\pub fn find() void {}
+    \\/// Copies.
+    \\/// This function is deprecated; use @memmove instead.
+    \\pub fn copyForwards() void {}
+    \\
+    },
+    .{ .path = "fmt.zig", .text =
+    \\const std = @import("std.zig");
+    \\const Allocator = std.mem.Allocator;
+    \\/// Deprecated in favor of `Allocator.print`.
+    \\pub fn allocPrint() void {}
+    \\/// Deprecated in favor of `Allocator.missing`.
+    \\pub fn allocMissing() void {}
+    \\/// Deprecated in favor of `@typeInfo`.
+    \\pub fn fieldNames() void {}
+    \\
+    },
+    .{ .path = "lang.zig", .text =
+    \\pub const target: Target = .{};
+    \\pub const Target = struct { os: u8 = 0 };
+    \\/// Deprecated; to be removed in 0.18.0. Use `target.os` instead.
+    \\pub const os = target.os;
+    \\pub const StdIo = enum {
+    \\    /// Runs a test.
+    \\    /// Deprecated, use `.protocol`.
+    \\    zig_test,
+    \\    protocol,
+    \\};
+    \\/// The header's flags. This flag is deprecated and should be zero.
+    \\pub const FLAG = 1;
+    \\/// Default initialization of this struct is deprecated; use `.empty` instead.
+    \\pub const Map = struct {};
+    \\
+    },
+};
+
+test "the catalog of a small std: paths, classes and replacements as a user writes them" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var index: Index = .init(gpa, .{ .memory = &fixture });
+    defer index.deinit();
+    const root = (try index.addModule("std", "std.zig")).?;
+    const reach: Reach = try .build(arena, &index, &.{.{ .name = "std", .container = root }});
+
+    var out: Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    for (try entries(arena, &index, &reach)) |entry| try writeEntry(&out.writer, entry);
+    const sep = Io.Dir.path.sep_str;
+    try std.testing.expectEqualStrings("std.Io.Dir.path.resolve\tdeprecated\tstd.Io.Dir.path.resolveAlloc\twhole\t-\talias\tfs" ++ sep ++ "path.zig:2\n" ++
+        "std.builtin\tdeprecated\tstd.lang\twhole\tafter 0.17.0\talias\tstd.zig:9\n" ++
+        "std.fmt.allocMissing\tdeprecated\tstd.mem.Allocator.missing\tpart\t-\t-\tfmt.zig:6\n" ++
+        "std.fmt.allocPrint\tdeprecated\tstd.mem.Allocator.print\twhole\t-\t-\tfmt.zig:4\n" ++
+        "std.fmt.fieldNames\tdeprecated\t@typeInfo\tnone\t-\t-\tfmt.zig:8\n" ++
+        "std.fs.lost\tdeprecated\tstd.nowhere.at_all\tnone\t-\t-\tfs.zig:4\n" ++
+        "std.fs.path\tdeprecated\tstd.Io.Dir.path\twhole\t-\t-\tfs.zig:2\n" ++
+        "std.lang.FLAG\tforeign\t-\t-\t-\t-\tlang.zig:12\n" ++
+        "std.lang.Map\tusage\t-\t-\t-\t-\tlang.zig:14\n" ++
+        "std.lang.StdIo.zig_test\tdeprecated\tstd.lang.StdIo.protocol\twhole\t-\t-\tlang.zig:8\n" ++
+        "std.lang.os\tdeprecated\tstd.lang.target.os\tpart\tin 0.18.0\t-\tlang.zig:4\n" ++
+        "std.mem.copyForwards\tdeprecated\t-\t-\t-\t-\tmem.zig:9\n" ++
+        "std.mem.indexOf\tdeprecated\tstd.mem.find\twhole\t-\talias\tmem.zig:5\n" ++
+        "std.meta.fields\ttombstone\t-\t-\t-\t-\tstd.zig:11\n", out.written());
+}

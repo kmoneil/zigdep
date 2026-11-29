@@ -1,0 +1,6 @@
+# gnarl baseline: the functions over a critical threshold when it was
+# written. gnarl --check fails a function that is new and over one, or
+# above its number here; gnarl --update-baseline rewrites this file.
+# path, name, cyclomatic, cognitive, lines, nesting, params, params_weighted
+src/children.zig	append	33	3	244	2	3	3
+src/walk.zig	collect	11	20	26	4	4	4

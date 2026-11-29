@@ -1,0 +1,132 @@
+//! What a run knows of the Zig the checked code is built with: the index
+//! of its std, the `builtin` module its compiler writes, and for each
+//! declaration asked about, whether it is marked deprecated and what to
+//! write in its place.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+
+const catalog = @import("catalog.zig");
+const index_zig = @import("index.zig");
+const Index = index_zig.Index;
+const ContainerId = index_zig.ContainerId;
+const DeclId = index_zig.DeclId;
+const markers = @import("markers.zig");
+const zig_env = @import("zig_env.zig");
+
+pub const World = struct {
+    /// What is learned is kept here, for the run.
+    arena: Allocator,
+    index: *Index,
+    /// The modules a checked file can import by name, as far as they have
+    /// been asked for.
+    roots: std.ArrayList(catalog.Root) = .empty,
+    /// How to get the `builtin` module, until a file imports it: asking
+    /// costs a run of the compiler, and most files do not.
+    builtin_from: ?BuiltinFrom = null,
+    /// Every container's path, worked out the first time a replacement has
+    /// to be written out: it reads all of std.
+    reach: ?catalog.Reach = null,
+    known: std.AutoHashMapUnmanaged(DeclId, ?Deprecation) = .empty,
+
+    /// The zig that writes the `builtin` module, and what running it takes.
+    pub const BuiltinFrom = struct { gpa: Allocator, io: Io, zig_exe: []const u8 };
+
+    pub const Deprecation = struct {
+        marker: markers.Marker,
+        /// What to write in its place, as a user would write it.
+        replacement: ?catalog.Replacement,
+    };
+
+    /// A world over `index`, whose directory is a std. `builtin_from` is
+    /// null when no zig is known to match that std: `builtin` is then not
+    /// read. Null if the directory has no `std.zig` that parses.
+    pub fn init(arena: Allocator, index: *Index, builtin_from: ?BuiltinFrom) Index.Error!?World {
+        var world: World = .{ .arena = arena, .index = index, .builtin_from = builtin_from };
+        try world.roots.append(arena, .{ .name = "std", .container = try index.addModule("std", "std.zig") orelse return null });
+        return world;
+    }
+
+    /// The module a file gets from `@import(name)`, if it is one read here.
+    pub fn root(world: *World, name: []const u8) Index.Error!?ContainerId {
+        for (world.roots.items) |r| {
+            if (std.mem.eql(u8, r.name, name)) return r.container;
+        }
+        if (!std.mem.eql(u8, name, "builtin")) return null;
+        const from = world.builtin_from orelse return null;
+        // Asked once, whatever comes of it.
+        world.builtin_from = null;
+        const source = try zig_env.builtinSource(from.gpa, world.arena, from.io, from.zig_exe) orelse return null;
+        const added: catalog.Root = .{ .name = "builtin", .container = try world.index.addModuleText("builtin", source) orelse return null };
+        try world.roots.append(world.arena, added);
+        if (world.reach) |*reach| try reach.grow(world.arena, world.index, added);
+        return added.container;
+    }
+
+    /// Every container's path from the modules read so far.
+    pub fn paths(world: *World) Index.Error!*const catalog.Reach {
+        if (world.reach == null) world.reach = try .build(world.arena, world.index, world.roots.items);
+        return &world.reach.?;
+    }
+
+    /// What is said of `id`, if it is marked deprecated.
+    pub fn deprecation(world: *World, id: DeclId) Index.Error!?Deprecation {
+        if (world.known.get(id)) |known| return known;
+        const found: ?Deprecation = found: {
+            const marker = try catalog.markerOf(world.arena, world.index, id) orelse break :found null;
+            if (marker.class != .deprecated) break :found null;
+            break :found .{
+                .marker = marker,
+                .replacement = try catalog.replacementFor(world.arena, world.index, try world.paths(), id, marker),
+            };
+        };
+        try world.known.put(world.arena, id, found);
+        return found;
+    }
+};
+
+test "the builtin module is asked for when a file first imports it, and its paths join the others" {
+    const test_options = @import("test_options");
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const found = try zig_env.find(gpa, arena, io, .{ .zig_exe = test_options.zig_exe });
+    var dir = try Io.Dir.cwd().openDir(io, found.std_dir, .{});
+    defer dir.close(io);
+    var index: Index = .init(gpa, .{ .dir = .{ .io = io, .dir = dir } });
+    defer index.deinit();
+    var world = (try World.init(arena, &index, .{ .gpa = gpa, .io = io, .zig_exe = test_options.zig_exe })).?;
+
+    try std.testing.expectEqual(1, world.roots.items.len);
+    try std.testing.expectEqual(null, try world.root("root"));
+    // The paths are worked out before `builtin` is there, as when a file
+    // that uses std is checked before one that imports it.
+    const std_root = (try world.root("std")).?;
+    const index_of = index.member((try index.leadsTo(index.member(std_root, "mem").?)).?, "indexOf").?;
+    try std.testing.expectEqualStrings("std.mem.find", (try world.deprecation(index_of)).?.replacement.?.text);
+
+    const builtin_root = (try world.root("builtin")).?;
+    try std.testing.expectEqual(2, world.roots.items.len);
+    try std.testing.expectEqual(builtin_root, (try world.root("builtin")).?);
+    const os = (try world.deprecation(index.member(builtin_root, "os").?)).?;
+    try std.testing.expectEqualStrings("builtin.target.os", os.replacement.?.text);
+    try std.testing.expectEqualStrings("0.18.0", os.marker.removal.?.version);
+}
+
+test "with no zig to ask, builtin is not read" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text = "pub const x = 1;\n" }} });
+    defer index.deinit();
+    var world = (try World.init(arena_state.allocator(), &index, null)).?;
+    try std.testing.expectEqual(null, try world.root("builtin"));
+    try std.testing.expect(try world.root("std") != null);
+
+    var empty: Index = .init(gpa, .{ .memory = &.{} });
+    defer empty.deinit();
+    try std.testing.expectEqual(null, try World.init(arena_state.allocator(), &empty, null));
+}

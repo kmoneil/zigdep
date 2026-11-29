@@ -1,0 +1,289 @@
+# How zigdep reads the deprecation markers in the std of Zig 0.17.1, and in the
+# `builtin` module it writes.
+# Written by `zig build test -Dupdate`; read its diff before committing it.
+# Tab-separated: path, class, replacement, how much of it is a path the index
+# knows, removal, alias or not, where it is declared.
+# 242 deprecated, 8 tombstone, 4 usage, 14 foreign.
+builtin.abi	deprecated	builtin.target.abi	part	in 0.18.0	-	<builtin>
+builtin.cpu	deprecated	builtin.target.cpu	part	in 0.18.0	-	<builtin>
+builtin.mode	deprecated	builtin.optimize	whole	after 0.18.0	alias	<builtin>
+builtin.object_format	deprecated	builtin.target.ofmt	part	in 0.18.0	-	<builtin>
+builtin.os	deprecated	builtin.target.os	part	in 0.18.0	-	<builtin>
+std.ArrayHashMapUnmanaged	deprecated	std.array_hash_map.Custom	whole	-	alias	std.zig:40
+std.ArrayList.getLast	deprecated	-	-	-	-	array_list.zig:1526
+std.ArrayList.getLastOrNull	deprecated	std.ArrayList.last	whole	-	alias	array_list.zig:1531
+std.ArrayListAligned	deprecated	std.array_list.Aligned	whole	-	alias	std.zig:58
+std.ArrayListAlignedUnmanaged	deprecated	std.array_list.Aligned	whole	-	alias	std.zig:60
+std.ArrayListUnmanaged	deprecated	std.ArrayList	whole	-	alias	std.zig:62
+std.AutoArrayHashMapUnmanaged	deprecated	std.array_hash_map.Auto	whole	-	alias	std.zig:42
+std.Build.Cache.Path.fmtEscapeChar	deprecated	-	-	-	-	Build/Cache/Path.zig:164
+std.Build.Cache.Path.formatEscapeChar	deprecated	-	-	-	-	Build/Cache/Path.zig:169
+std.Build.ExecutableOptions.win32_manifest	deprecated	-	-	-	-	Build.zig:576
+std.Build.LazyPath.cwd_relative	deprecated	std.Build.Graph.cwdRelativePath	whole	-	-	Build.zig:2225
+std.Build.LazyPath.getDisplayName	deprecated	std.Build.LazyPath.format	whole	-	-	Build.zig:2349
+std.Build.LibraryOptions.win32_manifest	deprecated	-	-	-	-	Build.zig:632
+std.Build.Module.LinkObject.win32_resource_file	deprecated	-	-	-	-	Build/Module.zig:68
+std.Build.Module.RcSourceFile	deprecated	-	-	-	-	Build/Module.zig:135
+std.Build.Module.addWin32ResourceFile	deprecated	-	-	-	-	Build/Module.zig:429
+std.Build.Step.Compile.Options.win32_manifest	deprecated	-	-	-	-	Build/Step/Compile.zig:293
+std.Build.Step.Compile.out_filename	deprecated	-	-	-	-	Build/Step/Compile.zig:29
+std.Build.Step.Compile.rc_includes	deprecated	-	-	-	-	Build/Step/Compile.zig:75
+std.Build.Step.Compile.win32_manifest	deprecated	-	-	-	-	Build/Step/Compile.zig:82
+std.Build.Step.Run.StdIo.zig_test	deprecated	std.Build.Step.Run.StdIo.protocol	whole	-	-	Build/Step/Run.zig:130
+std.Build.Step.Run.addArtifactArg	deprecated	std.Build.Step.Run.addArtifactArg2	whole	-	-	Build/Step/Run.zig:271
+std.Build.Step.Run.addDecoratedDirectoryArg	deprecated	std.Build.Step.Run.addDirectoryArg2	whole	-	-	Build/Step/Run.zig:502
+std.Build.Step.Run.addDepFileOutputArg	deprecated	std.Build.Step.Run.addDepFileOutputArg2	whole	-	-	Build/Step/Run.zig:528
+std.Build.Step.Run.addDirectoryArg	deprecated	std.Build.Step.Run.addDirectoryArg2	whole	-	-	Build/Step/Run.zig:492
+std.Build.Step.Run.addFileContentArg	deprecated	std.Build.Step.Run.addFileContentArg2	whole	-	-	Build/Step/Run.zig:390
+std.Build.Step.Run.addOutputDirectoryArg	deprecated	std.Build.Step.Run.addOutputDirectoryArg2	whole	-	-	Build/Step/Run.zig:438
+std.Build.Step.Run.addOutputFileArg	deprecated	std.Build.Step.Run.addOutputFileArg2	whole	-	-	Build/Step/Run.zig:297
+std.Build.Step.Run.addPrefixedArtifactArg	deprecated	std.Build.Step.Run.addArtifactArg2	whole	-	-	Build/Step/Run.zig:276
+std.Build.Step.Run.addPrefixedDepFileOutputArg	deprecated	std.Build.Step.Run.addDepFileOutputArg2	whole	-	-	Build/Step/Run.zig:533
+std.Build.Step.Run.addPrefixedDirectoryArg	deprecated	std.Build.Step.Run.addDirectoryArg2	whole	-	-	Build/Step/Run.zig:497
+std.Build.Step.Run.addPrefixedFileContentArg	deprecated	std.Build.Step.Run.addFileContentArg2	whole	-	-	Build/Step/Run.zig:395
+std.Build.Step.Run.addPrefixedOutputDirectoryArg	deprecated	std.Build.Step.Run.addOutputDirectoryArg2	whole	-	-	Build/Step/Run.zig:443
+std.Build.Step.Run.addPrefixedOutputFileArg	deprecated	std.Build.Step.Run.addOutputFileArg2	whole	-	-	Build/Step/Run.zig:302
+std.Build.Step.Run.enableTestRunnerMode	deprecated	std.Build.Step.Run.enableProtocolMode	whole	-	-	Build/Step/Run.zig:249
+std.Build.dupe	deprecated	std.Build.Graph.dupeString	whole	-	-	Build.zig:842
+std.Build.dupePath	deprecated	std.Build.Graph.dupePath	whole	-	-	Build.zig:852
+std.Build.dupeStrings	deprecated	std.Build.Graph.dupeStrings	whole	-	-	Build.zig:847
+std.Build.lazyDependency	deprecated	std.Build.dependencyLazy	whole	-	-	Build.zig:1953
+std.Build.runAllowFail	deprecated	std.Build.runFallible	whole	-	-	Build.zig:1700
+std.DoublyLinkedList.pop	deprecated	std.DoublyLinkedList.popLast	whole	-	alias	DoublyLinkedList.zig:138
+std.DynamicBitSet	deprecated	std.bit_set.DynamicManaged	whole	-	alias	std.zig:13
+std.DynamicBitSetUnmanaged	deprecated	std.bit_set.Dynamic	whole	-	alias	std.zig:15
+std.Io.Dir.path.WindowsPath	deprecated	std.Io.Dir.path.WindowsPath2	whole	-	-	fs/path.zig:366
+std.Io.Dir.path.diskDesignator	deprecated	std.Io.Dir.path.parsePath	whole	-	-	fs/path.zig:691
+std.Io.Dir.path.diskDesignatorWindows	deprecated	std.Io.Dir.path.parsePathWindows	whole	-	-	fs/path.zig:700
+std.Io.Dir.path.relative	deprecated	std.Io.Dir.path.relativeAlloc	whole	-	alias	fs/path.zig:871
+std.Io.Dir.path.relativePosix	deprecated	std.Io.Dir.path.relativeAllocPosix	whole	-	alias	fs/path.zig:873
+std.Io.Dir.path.relativeWindows	deprecated	std.Io.Dir.path.relativeAllocWindows	whole	-	alias	fs/path.zig:875
+std.Io.Dir.path.resolve	deprecated	std.Io.Dir.path.resolveAlloc	whole	-	alias	fs/path.zig:864
+std.Io.Dir.path.resolvePosix	deprecated	std.Io.Dir.path.resolveAllocPosix	whole	-	alias	fs/path.zig:868
+std.Io.Dir.path.resolveWindows	deprecated	std.Io.Dir.path.resolveAllocWindows	whole	-	alias	fs/path.zig:866
+std.Io.Dir.path.windowsParsePath	deprecated	std.Io.Dir.path.parsePathWindows	whole	-	-	fs/path.zig:379
+std.Io.Reader.readAlloc	deprecated	std.Io.Reader.readAllocAll	whole	after 0.17	alias	Io/Reader.zig:748
+std.Io.net.Socket.sendMany	deprecated	-	-	-	-	Io/net.zig:1152
+std.StaticBitSet	deprecated	std.bit_set.Static	whole	-	alias	std.zig:30
+std.StringArrayHashMapUnmanaged	deprecated	std.array_hash_map.String	whole	-	alias	std.zig:44
+std.Target.Cpu.Arch.isAARCH64	deprecated	std.Target.Cpu.Arch.isAarch64	whole	in 0.18.0	alias	Target.zig:1539
+std.Target.Cpu.Arch.isLoongArch	deprecated	std.Target.Cpu.Arch.isLoongarch	whole	in 0.18.0	alias	Target.zig:1570
+std.Target.Cpu.Arch.isMIPS	deprecated	std.Target.Cpu.Arch.isMips	whole	in 0.18.0	alias	Target.zig:1608
+std.Target.Cpu.Arch.isMIPS32	deprecated	std.Target.Cpu.Arch.isMips32	whole	in 0.18.0	alias	Target.zig:1615
+std.Target.Cpu.Arch.isMIPS64	deprecated	std.Target.Cpu.Arch.isMips64	whole	in 0.18.0	alias	Target.zig:1625
+std.Target.Cpu.Arch.isPowerPC	deprecated	std.Target.Cpu.Arch.isPowerpc	whole	in 0.18.0	alias	Target.zig:1635
+std.Target.Cpu.Arch.isPowerPC32	deprecated	std.Target.Cpu.Arch.isPowerpc32	whole	in 0.18.0	alias	Target.zig:1642
+std.Target.Cpu.Arch.isPowerPC64	deprecated	std.Target.Cpu.Arch.isPowerpc64	whole	in 0.18.0	alias	Target.zig:1652
+std.Target.Cpu.Arch.isRISCV	deprecated	std.Target.Cpu.Arch.isRiscv	whole	in 0.18.0	alias	Target.zig:1580
+std.Target.Cpu.Arch.isSPARC	deprecated	std.Target.Cpu.Arch.isSparc	whole	in 0.18.0	alias	Target.zig:1662
+std.Target.Cpu.Arch.isSpirV	deprecated	std.Target.Cpu.Arch.isSpirv	whole	in 0.18.0	alias	Target.zig:1672
+std.Target.Os.Tag.isBSD	deprecated	-	-	in 0.18.0	-	Target.zig:94
+std.Target.Query.allocDescription	deprecated	std.Target.Query.zigTriple	whole	-	-	Target/Query.zig:557
+std.Target.Query.setGnuLibCVersion	deprecated	std.Target.Query.glibc_version	whole	-	-	Target/Query.zig:562
+std.Target.hurdTuple	deprecated	std.zig.target.hurdTuple	whole	in 0.18.0	-	Target.zig:2221
+std.Target.hurdTupleSimple	deprecated	std.zig.target.hurdTupleSimple	whole	in 0.18.0	-	Target.zig:2216
+std.Target.linuxTriple	deprecated	std.zig.target.linuxTriple	whole	in 0.18.0	-	Target.zig:2231
+std.Target.linuxTripleSimple	deprecated	std.zig.target.linuxTripleSimple	whole	in 0.18.0	-	Target.zig:2226
+std.Uri.getHost	tombstone	-	-	-	-	Uri.zig:20
+std.array_hash_map.ArrayHashMap	deprecated	std.array_hash_map.Custom	whole	-	alias	array_hash_map.zig:45
+std.array_hash_map.Custom	usage	-	-	-	-	array_hash_map.zig:70
+std.array_list.AlignedManaged	deprecated	-	-	-	-	array_list.zig:16
+std.array_list.Managed	deprecated	-	-	-	-	array_list.zig:11
+std.bit_set.ArrayBitSet	deprecated	std.bit_set.Array	whole	-	alias	bit_set.zig:335
+std.bit_set.DynamicBitSet	deprecated	-	-	-	alias	bit_set.zig:1109
+std.bit_set.DynamicBitSetUnmanaged	deprecated	std.bit_set.Dynamic	whole	-	alias	bit_set.zig:703
+std.bit_set.DynamicManaged	deprecated	-	-	-	-	bit_set.zig:1117
+std.bit_set.IntegerBitSet	deprecated	std.bit_set.Integer	whole	-	alias	bit_set.zig:54
+std.bit_set.StaticBitSet	deprecated	std.bit_set.Static	whole	-	alias	bit_set.zig:38
+std.builtin	deprecated	std.lang	whole	after 0.17.0	alias	std.zig:71
+std.coff.Header.Flags.AGGRESSIVE_WS_TRIM	foreign	-	-	-	-	coff.zig:60
+std.coff.Header.Flags.BYTES_REVERSED_HI	foreign	-	-	-	-	coff.zig:96
+std.coff.Header.Flags.BYTES_REVERSED_LO	foreign	-	-	-	-	coff.zig:70
+std.coff.Header.Flags.LINE_NUMS_STRIPPED	foreign	-	-	-	-	coff.zig:52
+std.coff.Header.Flags.LOCAL_SYMS_STRIPPED	foreign	-	-	-	-	coff.zig:56
+std.coff.Header.number_of_symbols	foreign	-	-	-	-	coff.zig:29
+std.coff.Header.pointer_to_symbol_table	foreign	-	-	-	-	coff.zig:24
+std.debug.runtime_safety	deprecated	std.lang.Optimize.runtimeSafety	whole	after 0.18.0	-	debug.zig:253
+std.elf.Addr	deprecated	std.elf.ElfN.Addr	part	-	-	elf.zig:1737
+std.elf.Chdr	deprecated	std.elf.ElfN.Chdr	part	-	-	elf.zig:1725
+std.elf.EI_ABIVERSION	deprecated	std.elf.EI.ABIVERSION	whole	-	alias	elf.zig:1174
+std.elf.EI_CLASS	deprecated	std.elf.EI.CLASS	whole	-	alias	elf.zig:1166
+std.elf.EI_DATA	deprecated	std.elf.EI.DATA	whole	-	alias	elf.zig:1168
+std.elf.EI_NIDENT	deprecated	std.elf.EI.NIDENT	whole	-	alias	elf.zig:1178
+std.elf.EI_OSABI	deprecated	std.elf.EI.OSABI	whole	-	alias	elf.zig:1172
+std.elf.EI_PAD	deprecated	std.elf.EI.PAD	whole	-	alias	elf.zig:1176
+std.elf.EI_VERSION	deprecated	std.elf.EI.VERSION	whole	-	alias	elf.zig:1170
+std.elf.ELFCLASS32	deprecated	@intFromEnum(std.elf.CLASS.@"32")	none	-	-	elf.zig:1756
+std.elf.ELFCLASS64	deprecated	@intFromEnum(std.elf.CLASS.@"64")	none	-	-	elf.zig:1758
+std.elf.ELFCLASSNONE	deprecated	@intFromEnum(std.elf.CLASS.NONE)	none	-	-	elf.zig:1754
+std.elf.ELFCLASSNUM	deprecated	std.elf.CLASS.NUM	whole	-	alias, its doc says @intFromEnum(std.elf.CLASS.NUM)	elf.zig:1760
+std.elf.ELFDATA2LSB	deprecated	@intFromEnum(std.elf.DATA.@"2LSB")	none	-	-	elf.zig:1789
+std.elf.ELFDATA2MSB	deprecated	@intFromEnum(std.elf.DATA.@"2MSB")	none	-	-	elf.zig:1791
+std.elf.ELFDATANONE	deprecated	@intFromEnum(std.elf.DATA.NONE)	none	-	-	elf.zig:1787
+std.elf.ELFDATANUM	deprecated	std.elf.DATA.NUM	whole	-	alias, its doc says @intFromEnum(std.elf.DATA.NUM)	elf.zig:1793
+std.elf.EM.MIPS_RS3_LE	foreign	-	-	-	-	elf.zig:1888
+std.elf.Ehdr	deprecated	std.elf.ElfN.Ehdr	part	-	-	elf.zig:1694
+std.elf.Elf32_Addr	deprecated	std.elf.Elf32.Addr	whole	-	-	elf.zig:1375
+std.elf.Elf32_Chdr	deprecated	std.elf.Elf32.Chdr	whole	-	-	elf.zig:1447
+std.elf.Elf32_Ehdr	deprecated	std.elf.Elf32.Ehdr	whole	-	-	elf.zig:1387
+std.elf.Elf32_Off	deprecated	std.elf.Elf32.Off	whole	-	-	elf.zig:1379
+std.elf.Elf32_Section	deprecated	std.elf.Section	whole	-	-	elf.zig:1383
+std.elf.Elf32_Shdr	deprecated	std.elf.Elf32.Shdr	whole	-	-	elf.zig:1421
+std.elf.Elf32_Sxword	deprecated	std.elf.Sxword	whole	-	alias	elf.zig:1369
+std.elf.Elf32_Sym	deprecated	std.elf.Elf32.Sym	whole	-	-	elf.zig:1460
+std.elf.Elf32_Verneed	deprecated	std.elf.Verneed	whole	-	-	elf.zig:1569
+std.elf.Elf32_Xword	deprecated	std.elf.Xword	whole	-	alias	elf.zig:1367
+std.elf.Elf64_Addr	deprecated	std.elf.Elf64.Addr	whole	-	-	elf.zig:1377
+std.elf.Elf64_Chdr	deprecated	std.elf.Elf64.Chdr	whole	-	-	elf.zig:1453
+std.elf.Elf64_Ehdr	deprecated	std.elf.Elf64.Ehdr	whole	-	-	elf.zig:1404
+std.elf.Elf64_Off	deprecated	std.elf.Elf64.Off	whole	-	-	elf.zig:1381
+std.elf.Elf64_Section	deprecated	std.elf.Section	whole	-	-	elf.zig:1385
+std.elf.Elf64_Shdr	deprecated	std.elf.Elf64.Shdr	whole	-	-	elf.zig:1434
+std.elf.Elf64_Sxword	deprecated	std.elf.Sxword	whole	-	-	elf.zig:1373
+std.elf.Elf64_Sym	deprecated	std.elf.Elf64.Sym	whole	-	-	elf.zig:1476
+std.elf.Elf64_Verneed	deprecated	std.elf.Verneed	whole	-	-	elf.zig:1577
+std.elf.Elf64_Xword	deprecated	std.elf.Xword	whole	-	alias	elf.zig:1371
+std.elf.SHT_DYNAMIC	deprecated	@intFromEnum(std.elf.SHT.DYNAMIC)	none	-	-	elf.zig:490
+std.elf.SHT_DYNSYM	deprecated	@intFromEnum(std.elf.SHT.DYNSYM)	none	-	-	elf.zig:500
+std.elf.SHT_FINI_ARRAY	deprecated	@intFromEnum(std.elf.SHT.FINI_ARRAY)	none	-	-	elf.zig:504
+std.elf.SHT_GNU_HASH	deprecated	@intFromEnum(std.elf.SHT.GNU_HASH)	none	-	-	elf.zig:520
+std.elf.SHT_GNU_VERDEF	deprecated	@intFromEnum(std.elf.SHT.GNU_VERDEF)	none	-	-	elf.zig:522
+std.elf.SHT_GNU_VERNEED	deprecated	@intFromEnum(std.elf.SHT.GNU_VERNEED)	none	-	-	elf.zig:524
+std.elf.SHT_GNU_VERSYM	deprecated	@intFromEnum(std.elf.SHT.GNU_VERSYM)	none	-	-	elf.zig:526
+std.elf.SHT_GROUP	deprecated	@intFromEnum(std.elf.SHT.GROUP)	none	-	-	elf.zig:508
+std.elf.SHT_HASH	deprecated	@intFromEnum(std.elf.SHT.HASH)	none	-	-	elf.zig:488
+std.elf.SHT_HIOS	deprecated	@intFromEnum(std.elf.SHT.HIOS)	none	-	-	elf.zig:528
+std.elf.SHT_HIPROC	deprecated	@intFromEnum(std.elf.SHT.HIPROC)	none	-	-	elf.zig:534
+std.elf.SHT_HIUSER	deprecated	@intFromEnum(std.elf.SHT.HIUSER)	none	-	-	elf.zig:538
+std.elf.SHT_INIT_ARRAY	deprecated	@intFromEnum(std.elf.SHT.INIT_ARRAY)	none	-	-	elf.zig:502
+std.elf.SHT_LLVM_ADDRSIG	deprecated	@intFromEnum(std.elf.SHT.LLVM_ADDRSIG)	none	-	-	elf.zig:518
+std.elf.SHT_LOOS	deprecated	@intFromEnum(std.elf.SHT.LOOS)	none	-	-	elf.zig:516
+std.elf.SHT_LOPROC	deprecated	@intFromEnum(std.elf.SHT.LOPROC)	none	-	-	elf.zig:530
+std.elf.SHT_LOUSER	deprecated	@intFromEnum(std.elf.SHT.LOUSER)	none	-	-	elf.zig:536
+std.elf.SHT_NOBITS	deprecated	@intFromEnum(std.elf.SHT.NOBITS)	none	-	-	elf.zig:494
+std.elf.SHT_NOTE	deprecated	@intFromEnum(std.elf.SHT.NOTE)	none	-	-	elf.zig:492
+std.elf.SHT_NULL	deprecated	@intFromEnum(std.elf.SHT.NULL)	none	-	-	elf.zig:478
+std.elf.SHT_NUM	deprecated	std.elf.SHT.NUM	whole	-	alias	elf.zig:514
+std.elf.SHT_PREINIT_ARRAY	deprecated	@intFromEnum(std.elf.SHT.PREINIT_ARRAY)	none	-	-	elf.zig:506
+std.elf.SHT_PROGBITS	deprecated	@intFromEnum(std.elf.SHT.PROGBITS)	none	-	-	elf.zig:480
+std.elf.SHT_REL	deprecated	@intFromEnum(std.elf.SHT.REL)	none	-	-	elf.zig:496
+std.elf.SHT_RELA	deprecated	@intFromEnum(std.elf.SHT.RELA)	none	-	-	elf.zig:486
+std.elf.SHT_RELR	deprecated	@intFromEnum(std.elf.SHT.RELR)	none	-	-	elf.zig:512
+std.elf.SHT_SHLIB	deprecated	@intFromEnum(std.elf.SHT.SHLIB)	none	-	-	elf.zig:498
+std.elf.SHT_STRTAB	deprecated	@intFromEnum(std.elf.SHT.STRTAB)	none	-	-	elf.zig:484
+std.elf.SHT_SYMTAB	deprecated	@intFromEnum(std.elf.SHT.SYMTAB)	none	-	-	elf.zig:482
+std.elf.SHT_SYMTAB_SHNDX	deprecated	@intFromEnum(std.elf.SHT.SYMTAB_SHNDX)	none	-	-	elf.zig:510
+std.elf.SHT_X86_64_UNWIND	deprecated	@intFromEnum(std.elf.SHT.X86_64_UNWIND)	none	-	-	elf.zig:532
+std.elf.STB_GLOBAL	deprecated	@intFromEnum(std.elf.STB.GLOBAL)	none	-	-	elf.zig:546
+std.elf.STB_GNU_UNIQUE	deprecated	@intFromEnum(std.elf.STB.GNU_UNIQUE)	none	-	-	elf.zig:554
+std.elf.STB_HIOS	deprecated	@intFromEnum(std.elf.STB.HIOS)	none	-	-	elf.zig:556
+std.elf.STB_HIPROC	deprecated	@intFromEnum(std.elf.STB.HIPROC)	none	-	-	elf.zig:560
+std.elf.STB_LOCAL	deprecated	@intFromEnum(std.elf.STB.LOCAL)	none	-	-	elf.zig:544
+std.elf.STB_LOOS	deprecated	@intFromEnum(std.elf.STB.LOOS)	none	-	-	elf.zig:552
+std.elf.STB_LOPROC	deprecated	@intFromEnum(std.elf.STB.LOPROC)	none	-	-	elf.zig:558
+std.elf.STB_MIPS_SPLIT_COMMON	deprecated	@intFromEnum(std.elf.STB.MIPS_SPLIT_COMMON)	none	-	-	elf.zig:563
+std.elf.STB_NUM	deprecated	std.elf.STB.NUM	whole	-	alias	elf.zig:550
+std.elf.STB_WEAK	deprecated	@intFromEnum(std.elf.STB.WEAK)	none	-	-	elf.zig:548
+std.elf.STT_ARM_16BIT	deprecated	@intFromEnum(std.elf.STT.ARM_16BIT)	none	-	-	elf.zig:606
+std.elf.STT_ARM_TFUNC	deprecated	@intFromEnum(std.elf.STT.ARM_TFUNC)	none	-	-	elf.zig:604
+std.elf.STT_COMMON	deprecated	@intFromEnum(std.elf.STT.COMMON)	none	-	-	elf.zig:576
+std.elf.STT_FILE	deprecated	@intFromEnum(std.elf.STT.FILE)	none	-	-	elf.zig:574
+std.elf.STT_FUNC	deprecated	@intFromEnum(std.elf.STT.FUNC)	none	-	-	elf.zig:570
+std.elf.STT_GNU_IFUNC	deprecated	@intFromEnum(std.elf.STT.GNU_IFUNC)	none	-	-	elf.zig:584
+std.elf.STT_HIOS	deprecated	@intFromEnum(std.elf.STT.HIOS)	none	-	-	elf.zig:586
+std.elf.STT_HIPROC	deprecated	@intFromEnum(std.elf.STT.HIPROC)	none	-	-	elf.zig:590
+std.elf.STT_HP_OPAQUE	deprecated	@intFromEnum(std.elf.STT.HP_OPAQUE)	none	-	-	elf.zig:599
+std.elf.STT_HP_STUB	deprecated	@intFromEnum(std.elf.STT.HP_STUB)	none	-	-	elf.zig:601
+std.elf.STT_LOOS	deprecated	@intFromEnum(std.elf.STT.LOOS)	none	-	-	elf.zig:582
+std.elf.STT_LOPROC	deprecated	@intFromEnum(std.elf.STT.LOPROC)	none	-	-	elf.zig:588
+std.elf.STT_NOTYPE	deprecated	@intFromEnum(std.elf.STT.NOTYPE)	none	-	-	elf.zig:566
+std.elf.STT_NUM	deprecated	std.elf.STT.NUM	whole	-	alias	elf.zig:580
+std.elf.STT_OBJECT	deprecated	@intFromEnum(std.elf.STT.OBJECT)	none	-	-	elf.zig:568
+std.elf.STT_PARISC_MILLICODE	deprecated	@intFromEnum(std.elf.STT.PARISC_MILLICODE)	none	-	-	elf.zig:596
+std.elf.STT_SECTION	deprecated	@intFromEnum(std.elf.STT.SECTION)	none	-	-	elf.zig:572
+std.elf.STT_SPARC_REGISTER	deprecated	@intFromEnum(std.elf.STT.SPARC_REGISTER)	none	-	-	elf.zig:593
+std.elf.STT_TLS	deprecated	@intFromEnum(std.elf.STT.TLS)	none	-	-	elf.zig:578
+std.elf.Sym	deprecated	std.elf.ElfN.Sym	part	-	-	elf.zig:1731
+std.enums.EnumMap	usage	-	-	-	-	enums.zig:425
+std.fmt.BufPrintError	deprecated	std.mem.PrintError	whole	-	alias	fmt.zig:597
+std.fmt.allocPrint	deprecated	std.mem.Allocator.print	whole	-	-	fmt.zig:625
+std.fmt.allocPrintSentinel	deprecated	std.mem.Allocator.printSentinel	whole	-	-	fmt.zig:630
+std.fmt.bufPrint	deprecated	std.mem.print	whole	-	-	fmt.zig:600
+std.fmt.bufPrintSentinel	deprecated	std.mem.printSentinel	whole	-	-	fmt.zig:605
+std.fs.base64_alphabet	deprecated	std.base64.url_safe_alphabet_chars	whole	-	alias	fs.zig:8
+std.fs.base64_decoder	deprecated	std.base64.url_safe.Decoder	part	-	-	fs.zig:12
+std.fs.base64_encoder	deprecated	std.base64.url_safe.Encoder	part	-	-	fs.zig:10
+std.fs.max_name_bytes	deprecated	std.Io.Dir.max_name_bytes	whole	-	alias	fs.zig:16
+std.fs.max_path_bytes	deprecated	std.Io.Dir.max_path_bytes	whole	-	alias	fs.zig:14
+std.fs.path	deprecated	std.Io.Dir.path	whole	-	-	fs.zig:6
+std.hash_map.HashMapUnmanaged	usage	-	-	-	alias	hash_map.zig:506
+std.heap.ArenaAllocator.State	usage	-	-	-	-	heap/ArenaAllocator.zig:17
+std.heap.Check	deprecated	-	-	-	-	heap.zig:26
+std.heap.DebugAllocator	deprecated	std.heap.SafeAllocator	whole	-	alias	heap.zig:24
+std.heap.DebugAllocatorConfig	deprecated	std.heap.SafeAllocator.Options	whole	-	alias	heap.zig:22
+std.json.Array.getLast	deprecated	-	-	-	-	array_list.zig:600
+std.json.Array.getLastOrNull	deprecated	std.json.Array.last	whole	-	alias	array_list.zig:605
+std.lang.Optimize.Debug	deprecated	-	-	after 0.18.0	-	lang.zig:125
+std.lang.Optimize.ReleaseFast	deprecated	-	-	after 0.18.0	-	lang.zig:129
+std.lang.Optimize.ReleaseSafe	deprecated	-	-	after 0.18.0	-	lang.zig:127
+std.lang.Optimize.ReleaseSmall	deprecated	-	-	after 0.18.0	-	lang.zig:131
+std.lang.Optimize.fromString	deprecated	-	-	after 0.18.0	-	lang.zig:133
+std.lang.OptimizeMode	deprecated	std.lang.Optimize	whole	after 0.18.0	alias	lang.zig:109
+std.mem.byteSwapAllFields	deprecated	std.mem.byteSwap	whole	-	alias	mem.zig:2276
+std.mem.byteSwapAllFieldsAligned	deprecated	std.mem.byteSwapAligned	whole	-	alias	mem.zig:2279
+std.mem.copyBackwards	deprecated	-	-	-	-	mem.zig:259
+std.mem.copyForwards	deprecated	-	-	-	-	mem.zig:251
+std.mem.indexOf	deprecated	std.mem.find	whole	-	alias	mem.zig:1482
+std.mem.indexOfAny	deprecated	std.mem.findAny	whole	-	alias	mem.zig:1386
+std.mem.indexOfAnyPos	deprecated	std.mem.findAnyPos	whole	-	alias	mem.zig:1411
+std.mem.indexOfDiff	deprecated	std.mem.findDiff	whole	-	alias	mem.zig:900
+std.mem.indexOfMin	deprecated	std.mem.findMin	whole	-	alias	mem.zig:3853
+std.mem.indexOfMinMax	deprecated	std.mem.findMinMax	whole	-	alias	mem.zig:3900
+std.mem.indexOfNone	deprecated	std.mem.findNone	whole	-	alias	mem.zig:1426
+std.mem.indexOfPos	deprecated	std.mem.findPos	whole	-	alias	mem.zig:1601
+std.mem.indexOfScalar	deprecated	std.mem.findScalar	whole	-	alias	mem.zig:1284
+std.mem.indexOfScalarPos	deprecated	std.mem.findScalarPos	whole	-	alias	mem.zig:1305
+std.mem.indexOfSentinel	deprecated	std.mem.findSentinel	whole	-	alias	mem.zig:1191
+std.mem.lastIndexOf	deprecated	std.mem.findLast	whole	-	alias, its doc says std.mem.find	mem.zig:1568
+std.mem.lastIndexOfAny	deprecated	std.mem.findLastAny	whole	-	alias	mem.zig:1395
+std.mem.lastIndexOfLinear	deprecated	std.mem.findLastLinear	whole	-	alias	mem.zig:1492
+std.mem.lastIndexOfNone	deprecated	std.mem.findLastNone	whole	-	alias	mem.zig:1447
+std.mem.lastIndexOfScalar	deprecated	std.mem.findScalarLast	whole	-	alias	mem.zig:1292
+std.meta.declarationInfo	tombstone	-	-	-	-	meta.zig:246
+std.meta.fieldInfo	deprecated	@typeInfo	none	after 0.17.0	-	meta.zig:253
+std.meta.fieldNames	deprecated	@typeInfo	none	after 0.17.0	-	meta.zig:309
+std.meta.fieldTypes	deprecated	@typeInfo	none	after 0.17.0	-	meta.zig:350
+std.meta.fields	tombstone	-	-	-	-	meta.zig:248
+std.os.linux.ETH.P.QINQ1	foreign	-	-	-	-	os/linux.zig:5964
+std.os.linux.ETH.P.QINQ2	foreign	-	-	-	-	os/linux.zig:5966
+std.os.linux.ETH.P.QINQ3	foreign	-	-	-	-	os/linux.zig:5968
+std.os.linux.io_uring_files_update	foreign	-	-	-	-	os/linux.zig:7975
+std.os.uefi.tables.RuntimeServices.VariableAttributes.authenticated_write_access	foreign	-	-	-	-	os/uefi/tables/runtime_services.zig:441
+std.os.windows.ACCESS_MASK.Specific.TransactionManager.BIND_TRANSACTION	foreign	-	-	-	-	os/windows.zig:2885
+std.os.windows.LPCTSTR	tombstone	-	-	-	-	os/windows.zig:4083
+std.os.windows.LPTSTR	tombstone	-	-	-	-	os/windows.zig:4082
+std.os.windows.PCTSTR	tombstone	-	-	-	-	os/windows.zig:4085
+std.os.windows.PTSTR	tombstone	-	-	-	-	os/windows.zig:4084
+std.os.windows.TCHAR	tombstone	-	-	-	-	os/windows.zig:4081
+std.tar.PipeOptions	deprecated	std.tar.ExtractOptions	whole	-	alias	tar.zig:124
+std.tar.pipeToFileSystem	deprecated	std.tar.extract	whole	-	alias	tar.zig:586
+std.testing.TmpDir.parent_dir_path	deprecated	-	-	-	-	testing.zig:596
+std.unicode.utf8Decode	deprecated	-	-	-	-	unicode.zig:101
+std.unicode.wtf8Decode	deprecated	-	-	-	-	unicode.zig:1649
+std.zig.AllocPrintCmdOptions	deprecated	-	-	-	-	zig.zig:1369
+std.zig.allocPrintCmd	deprecated	-	-	-	-	zig.zig:1376
+# 267 doc comments in std's source have the word. No pub path the index can
+# follow reaches these 12: behind an `if` or a `switch`, in a function's
+# body, or not pub. A use of one is not reported.
+# c.zig:6291	gateway^2 (deprecated)
+# c.zig:6517	gateway^2 (deprecated)
+# c.zig:6575	gateway^2 (deprecated)
+# c.zig:6784	gateway^2 (deprecated)
+# c/darwin.zig:1625	Start of 'hold' seq; dump so_temp, deprecated
+# c/darwin.zig:1627	Hold frag in so_temp, deprecated
+# c/darwin.zig:1629	Send the packet in so_temp, deprecated
+# heap/debug_allocator.zig:163	Default initialization of this struct is deprecated; use `.init` instead.
+# os/linux.zig:10786	If kernel version < 3.12
+# os/linux.zig:10788	Set if bit0 is deprecated
+# zig/llvm/ir.zig:154	Deprecated, but still needed to read old bitcode files.
+# zig/llvm/ir.zig:326	Deprecated, but still needed to read old bitcode files.

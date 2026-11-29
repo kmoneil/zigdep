@@ -1,0 +1,849 @@
+//! Every declaration reachable from a root file, such as `std/std.zig`,
+//! found from syntax alone: its name, what kind it is, its doc comment, and
+//! what it leads to. `resolve` answers the question the rules ask: given
+//! `std.mem.indexOf`, which declaration is each name?
+//!
+//! A file is read and parsed the first time a path reaches it, and a
+//! container's members are listed the first time it is asked for one, so a
+//! run pays for the part of std its paths touch.
+//!
+//! What a declaration leads to is read from its initializer:
+//!
+//! - `@import("x.zig")`: that file, a struct.
+//! - `struct { ... }`, `union`, `enum`, `opaque`: that container.
+//! - a name or a path (`find`, `array_list.Aligned`): what that leads to.
+//!   Such a declaration is an alias.
+//! - a function that returns `type`: the container it returns, so
+//!   `ArrayList(u8)`'s members are found through `ArrayList`.
+//!
+//! Anything else (an `if`, a `switch`, a call of an ordinary function)
+//! leads nowhere, and a path stops resolving there: unknown, never guessed.
+
+const std = @import("std");
+const Ast = std.zig.Ast;
+const Node = Ast.Node;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+
+pub const FileId = enum(u32) { _ };
+pub const ContainerId = enum(u32) { _ };
+pub const DeclId = enum(u32) { _ };
+
+/// `Ast` offsets are 32-bit.
+const max_source_bytes = std.math.maxInt(u32);
+
+/// How far an alias is followed to another: `a = b`, `b = c` and so on.
+/// std's longest chain is a handful; a cycle stops here.
+const max_depth = 32;
+
+/// Where the files come from.
+pub const Source = union(enum) {
+    /// Paths are relative to this directory.
+    dir: struct { io: Io, dir: Io.Dir },
+    /// For tests: the files, by path.
+    memory: []const MemoryFile,
+
+    pub const MemoryFile = struct { path: []const u8, text: [:0]const u8 };
+};
+
+pub const Kind = enum {
+    constant,
+    variable,
+    function,
+    /// A struct or union field, or an enum tag.
+    field,
+};
+
+pub const Decl = struct {
+    /// Without `@"..."` around it.
+    name: []const u8,
+    kind: Kind,
+    /// A field is as visible as its container.
+    is_pub: bool,
+    container: ContainerId,
+    /// The variable declaration, function declaration or prototype, or
+    /// container field.
+    node: Node.Index,
+    name_token: Ast.TokenIndex,
+    first_token: Ast.TokenIndex,
+};
+
+pub const Container = struct {
+    file: FileId,
+    /// `.root` for a file.
+    node: Node.Index,
+    /// The container this one is written inside, in the same file: where a
+    /// name not declared here is looked for next.
+    parent: ?ContainerId,
+    members: std.StringHashMapUnmanaged(DeclId),
+    /// In source order.
+    order: []const DeclId,
+};
+
+pub const File = struct {
+    /// As asked for: relative to the source's directory.
+    path: []const u8,
+    tree: Ast,
+    root: ContainerId,
+};
+
+const NodeKey = struct { file: FileId, node: Node.Index };
+
+pub const Index = struct {
+    /// Everything the index holds, until `deinit`.
+    arena_state: std.heap.ArenaAllocator,
+    source: Source,
+    /// Each file, container and declaration is allocated once and never
+    /// moves, so a pointer to one, or to a file's tree, stays good while
+    /// more are read.
+    files: std.ArrayList(*File) = .empty,
+    /// A path that could not be read or parsed is here as null.
+    by_path: std.StringHashMapUnmanaged(?FileId) = .empty,
+    containers: std.ArrayList(*Container) = .empty,
+    by_node: std.AutoHashMapUnmanaged(NodeKey, ContainerId) = .empty,
+    decls: std.ArrayList(*Decl) = .empty,
+    /// What each declaration asked about leads to.
+    leads: std.AutoHashMapUnmanaged(DeclId, ?ContainerId) = .empty,
+    /// The modules a file can import by name: `std`, `builtin`.
+    modules: std.StringHashMapUnmanaged(ContainerId) = .empty,
+    /// Files that are in no directory, by the path they are given: the
+    /// `builtin` module's source, which the compiler writes.
+    given: std.StringHashMapUnmanaged([:0]const u8) = .empty,
+    /// The files that were there and did not parse.
+    unparsed: usize = 0,
+
+    pub const Error = Allocator.Error || Io.Cancelable;
+
+    pub fn init(gpa: Allocator, source: Source) Index {
+        return .{ .arena_state = .init(gpa), .source = source };
+    }
+
+    pub fn deinit(index: *Index) void {
+        const gpa = index.arena_state.child_allocator;
+        for (index.files.items) |f| f.tree.deinit(gpa);
+        index.arena_state.deinit();
+        index.* = undefined;
+    }
+
+    /// Makes the file at `path` the module `name`, what `@import(name)`
+    /// gives in any file of the index. Null if the file cannot be read or
+    /// does not parse.
+    pub fn addModule(index: *Index, name: []const u8, path: []const u8) Error!?ContainerId {
+        const id = try index.file(path) orelse return null;
+        const root = index.files.items[@backingInt(id)].root;
+        try index.modules.put(index.arena_state.allocator(), name, root);
+        return root;
+    }
+
+    /// Makes `text` the module `name`, a file in no directory, named
+    /// `<name>` where a path is asked for. `text` must outlive the index.
+    /// Null if it does not parse.
+    pub fn addModuleText(index: *Index, name: []const u8, text: [:0]const u8) Error!?ContainerId {
+        const arena = index.arena_state.allocator();
+        const path = try arena.print("<{s}>", .{name});
+        try index.given.put(arena, path, text);
+        return index.addModule(name, path);
+    }
+
+    /// Whether `id` is declared in a file that is in no directory.
+    pub fn isGiven(index: *const Index, id: DeclId) bool {
+        return index.given.contains(index.fileOf(id).path);
+    }
+
+    pub fn module(index: *const Index, name: []const u8) ?ContainerId {
+        return index.modules.get(name);
+    }
+
+    pub fn decl(index: *const Index, id: DeclId) *const Decl {
+        return index.decls.items[@backingInt(id)];
+    }
+
+    pub fn container(index: *const Index, id: ContainerId) *const Container {
+        return index.containers.items[@backingInt(id)];
+    }
+
+    pub fn fileOf(index: *const Index, id: DeclId) *const File {
+        return index.files.items[@backingInt(index.container(index.decl(id).container).file)];
+    }
+
+    fn treeOf(index: *const Index, id: ContainerId) *const Ast {
+        return &index.files.items[@backingInt(index.container(id).file)].tree;
+    }
+
+    /// The declaration `name` in `in`, pub or not.
+    pub fn member(index: *const Index, in: ContainerId, name: []const u8) ?DeclId {
+        return index.container(in).members.get(name);
+    }
+
+    /// The declaration `name` as code written in `scope` sees it: declared
+    /// there, or in a container around it.
+    pub fn lookup(index: *const Index, scope: ContainerId, name: []const u8) ?DeclId {
+        var at: ?ContainerId = scope;
+        while (at) |c| : (at = index.container(c).parent) {
+            if (index.member(c, name)) |found| return found;
+        }
+        return null;
+    }
+
+    /// The declarations `names` name in turn, starting from a member of
+    /// `start`, into `out`: as many as resolve. A name resolves when the
+    /// one before it leads to a container that declares it, as `pub` when
+    /// `pub_only`, which is what code outside the file can reach.
+    pub fn resolve(index: *Index, start: ContainerId, names: []const []const u8, pub_only: bool, out: []DeclId) Error!usize {
+        std.debug.assert(out.len >= names.len);
+        var at = start;
+        for (names, 0..) |name, i| {
+            const found = index.member(at, name) orelse return i;
+            if (pub_only and !index.decl(found).is_pub) return i;
+            out[i] = found;
+            if (i + 1 == names.len) break;
+            at = try index.leadsTo(found) orelse return i + 1;
+        }
+        return names.len;
+    }
+
+    /// The container `id` leads to: the file it imports, the container it
+    /// declares or is an alias of, or the one the function returns.
+    pub fn leadsTo(index: *Index, id: DeclId) Error!?ContainerId {
+        return index.leadsToDepth(id, 0);
+    }
+
+    fn leadsToDepth(index: *Index, id: DeclId, depth: usize) Error!?ContainerId {
+        if (index.leads.get(id)) |known| return known;
+        if (depth > max_depth) return null;
+        const arena = index.arena_state.allocator();
+        // Null while it is worked out, so a cycle ends.
+        try index.leads.put(arena, id, null);
+        const d = index.decl(id).*;
+        const tree = index.treeOf(d.container);
+        const found: ?ContainerId = switch (d.kind) {
+            .field => null,
+            .constant, .variable => found: {
+                const init_node = tree.fullVarDecl(d.node).?.ast.init_node.unwrap() orelse break :found null;
+                break :found try index.valueContainer(d.container, init_node, depth + 1);
+            },
+            .function => try index.returnedContainer(d, depth + 1),
+        };
+        try index.leads.put(arena, id, found);
+        return found;
+    }
+
+    /// The declaration `id` is another name for, when its initializer is a
+    /// name or a path that resolves: `pub const indexOf = find;`.
+    pub fn aliasOf(index: *Index, id: DeclId) Error!?DeclId {
+        const d = index.decl(id).*;
+        if (d.kind != .constant) return null;
+        const tree = index.treeOf(d.container);
+        const init_node = tree.fullVarDecl(d.node).?.ast.init_node.unwrap() orelse return null;
+        return index.valueDecl(d.container, init_node, 1);
+    }
+
+    /// The message of `pub const x = @compileError("...");`, as written
+    /// between the quotes.
+    pub fn tombstone(index: *const Index, id: DeclId) ?[]const u8 {
+        const d = index.decl(id);
+        if (d.kind != .constant) return null;
+        const tree = index.treeOf(d.container);
+        const init_node = tree.fullVarDecl(d.node).?.ast.init_node.unwrap() orelse return null;
+        var buffer: [2]Node.Index = undefined;
+        const params = tree.builtinCallParams(&buffer, init_node) orelse return null;
+        if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(init_node)), "@compileError")) return null;
+        if (params.len != 1 or tree.nodeTag(params[0]) != .string_literal) return null;
+        const literal = tree.tokenSlice(tree.nodeMainToken(params[0]));
+        return literal[1 .. literal.len - 1];
+    }
+
+    /// The doc comment above `id`, a line of text for each `///` line,
+    /// without the slashes and the space after them. Allocated with `gpa`.
+    pub fn doc(index: *const Index, gpa: Allocator, id: DeclId) Allocator.Error![]u8 {
+        const d = index.decl(id);
+        const tree = index.treeOf(d.container);
+        const tags = tree.tokens.items(.tag);
+        var first = d.first_token;
+        while (first > 0 and tags[first - 1] == .doc_comment) first -= 1;
+        var text: std.ArrayList(u8) = .empty;
+        errdefer text.deinit(gpa);
+        for (first..d.first_token) |token| {
+            const comment = tree.tokenSlice(@intCast(token))[3..];
+            if (text.items.len > 0) try text.append(gpa, '\n');
+            try text.appendSlice(gpa, std.mem.trim(u8, comment, " \t\r"));
+        }
+        return text.toOwnedSlice(gpa);
+    }
+
+    /// Whether the doc comment above `id` has `needle`, in any case.
+    pub fn docHas(index: *const Index, id: DeclId, needle: []const u8) bool {
+        const d = index.decl(id);
+        const tree = index.treeOf(d.container);
+        const tags = tree.tokens.items(.tag);
+        var token = d.first_token;
+        while (token > 0 and tags[token - 1] == .doc_comment) {
+            token -= 1;
+            if (std.ascii.findIgnoreCase(tree.tokenSlice(token), needle) != null) return true;
+        }
+        return false;
+    }
+
+    /// The line `id` is declared on, from 1.
+    pub fn line(index: *const Index, id: DeclId) usize {
+        const d = index.decl(id);
+        return index.treeOf(d.container).tokenLocation(0, d.name_token).line + 1;
+    }
+
+    /// The container the expression `node`, written in `scope`, is.
+    fn valueContainer(index: *Index, scope: ContainerId, node: Node.Index, depth: usize) Error!?ContainerId {
+        if (depth > max_depth) return null;
+        const tree = index.treeOf(scope);
+        switch (tree.nodeTag(node)) {
+            .identifier, .field_access => {
+                const named = try index.valueDecl(scope, node, depth) orelse return null;
+                return index.leadsToDepth(named, depth + 1);
+            },
+            .grouped_expression => return index.valueContainer(scope, tree.nodeData(node).node_and_token[0], depth + 1),
+            .call, .call_comma, .call_one, .call_one_comma => {
+                var buffer: [1]Node.Index = undefined;
+                const call = tree.fullCall(&buffer, node).?;
+                // A function's container is the one it returns.
+                return index.valueContainer(scope, call.ast.fn_expr, depth + 1);
+            },
+            .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {
+                const name = tree.tokenSlice(tree.nodeMainToken(node));
+                if (std.mem.eql(u8, name, "@This")) return scope;
+                if (!std.mem.eql(u8, name, "@import")) return null;
+                var buffer: [2]Node.Index = undefined;
+                const params = tree.builtinCallParams(&buffer, node).?;
+                if (params.len != 1 or tree.nodeTag(params[0]) != .string_literal) return null;
+                const literal = tree.tokenSlice(tree.nodeMainToken(params[0]));
+                return index.imported(scope, literal[1 .. literal.len - 1]);
+            },
+            else => {
+                var buffer: [2]Node.Index = undefined;
+                if (tree.fullContainerDecl(&buffer, node) == null) return null;
+                return try index.containerAt(index.container(scope).file, node, scope);
+            },
+        }
+    }
+
+    /// The declaration the expression `node`, written in `scope`, names:
+    /// an identifier, or a path whose every name resolves.
+    fn valueDecl(index: *Index, scope: ContainerId, node: Node.Index, depth: usize) Error!?DeclId {
+        if (depth > max_depth) return null;
+        const tree = index.treeOf(scope);
+        switch (tree.nodeTag(node)) {
+            .identifier => return index.lookup(scope, identifier(tree, tree.nodeMainToken(node))),
+            .field_access => {
+                const lhs, const name_token = tree.nodeData(node).node_and_token;
+                const in = try index.valueContainer(scope, lhs, depth + 1) orelse return null;
+                return index.member(in, identifier(tree, name_token));
+            },
+            .grouped_expression => return index.valueDecl(scope, tree.nodeData(node).node_and_token[0], depth + 1),
+            else => return null,
+        }
+    }
+
+    /// What `@import(name)` in the file of `scope` gives.
+    fn imported(index: *Index, scope: ContainerId, name: []const u8) Error!?ContainerId {
+        if (index.modules.get(name)) |root| return root;
+        if (!std.mem.endsWith(u8, name, ".zig")) return null;
+        const arena = index.arena_state.allocator();
+        const from = index.files.items[@backingInt(index.container(scope).file)].path;
+        const path = try Io.Dir.path.resolveAlloc(arena, &.{ Io.Dir.path.dirname(from) orelse ".", name });
+        const id = try index.file(path) orelse return null;
+        return index.files.items[@backingInt(id)].root;
+    }
+
+    /// The container a function declared `type` returns: the first
+    /// `return` in its body whose value is one. A value named by a `const`
+    /// declared in the body is read through that.
+    fn returnedContainer(index: *Index, d: Decl, depth: usize) Error!?ContainerId {
+        const tree = index.treeOf(d.container);
+        const body = typeFunctionBody(tree, d.node) orelse return null;
+        var block_buffer: [2]Node.Index = undefined;
+        const statements = tree.blockStatements(&block_buffer, body) orelse return null;
+        for (statements) |statement| {
+            if (tree.nodeTag(statement) != .@"return") continue;
+            const value = tree.nodeData(statement).opt_node.unwrap() orelse continue;
+            if (try index.valueContainer(d.container, value, depth)) |found| return found;
+            // `const Self = struct { ... }; return Self;`
+            const init_node = localInit(tree, statements, value) orelse continue;
+            if (try index.valueContainer(d.container, init_node, depth)) |found| return found;
+        }
+        return null;
+    }
+
+    /// The file at `path`, read and parsed the first time it is asked for.
+    /// Null if it cannot be read or does not parse.
+    fn file(index: *Index, path: []const u8) Error!?FileId {
+        if (index.by_path.get(path)) |known| return known;
+        const arena = index.arena_state.allocator();
+        const gpa = index.arena_state.child_allocator;
+        const key = try arena.dupe(u8, path);
+        try index.by_path.put(arena, key, null);
+
+        const text: [:0]const u8 = if (index.given.get(path)) |given| given else switch (index.source) {
+            .memory => |files| for (files) |f| {
+                if (std.mem.eql(u8, f.path, path)) break f.text;
+            } else return null,
+            .dir => |d| d.dir.readFileAllocOptions(d.io, path, arena, .limited(max_source_bytes), .of(u8), 0) catch |err| switch (err) {
+                error.OutOfMemory => |e| return e,
+                error.Canceled => |e| return e,
+                else => return null,
+            },
+        };
+        var tree = try Ast.parse(gpa, text, .{});
+        if (tree.errors.len > 0) {
+            tree.deinit(gpa);
+            index.unparsed += 1;
+            return null;
+        }
+        const id: FileId = @fromBackingInt(@intCast(index.files.items.len));
+        {
+            errdefer tree.deinit(gpa);
+            const made = try arena.create(File);
+            made.* = .{ .path = key, .tree = tree, .root = undefined };
+            try index.files.append(arena, made);
+        }
+        const root = try index.containerAt(id, .root, null);
+        index.files.items[@backingInt(id)].root = root;
+        try index.by_path.put(arena, key, id);
+        return id;
+    }
+
+    /// The container declared at `node` of `in`, its members listed the
+    /// first time it is asked for.
+    fn containerAt(index: *Index, in: FileId, node: Node.Index, parent: ?ContainerId) Error!ContainerId {
+        const key: NodeKey = .{ .file = in, .node = node };
+        if (index.by_node.get(key)) |known| return known;
+        const arena = index.arena_state.allocator();
+        const id: ContainerId = @fromBackingInt(@intCast(index.containers.items.len));
+        const made = try arena.create(Container);
+        made.* = .{ .file = in, .node = node, .parent = parent, .members = .empty, .order = &.{} };
+        try index.containers.append(arena, made);
+        try index.by_node.put(arena, key, id);
+
+        const tree = &index.files.items[@backingInt(in)].tree;
+        var buffer: [2]Node.Index = undefined;
+        const full = tree.fullContainerDecl(&buffer, node).?;
+        // An enum's tags and a union's bare fields parse as a tuple's types.
+        const named_fields = node != .root and tree.tokenTag(full.ast.main_token) != .keyword_struct;
+        var members: std.StringHashMapUnmanaged(DeclId) = .empty;
+        var order: std.ArrayList(DeclId) = .empty;
+        for (full.ast.members) |member_node| {
+            const d = declAt(tree, id, member_node, named_fields) orelse continue;
+            const decl_id: DeclId = @fromBackingInt(@intCast(index.decls.items.len));
+            const entry = try members.getOrPut(arena, d.name);
+            // The first of two with one name: the compiler rejects the file.
+            if (entry.found_existing) continue;
+            entry.value_ptr.* = decl_id;
+            const kept = try arena.create(Decl);
+            kept.* = d;
+            try index.decls.append(arena, kept);
+            try order.append(arena, decl_id);
+        }
+        made.members = members;
+        made.order = order.items;
+        return id;
+    }
+};
+
+/// The body of the function declared at `node`, if it is declared to
+/// return `type`.
+fn typeFunctionBody(tree: *const Ast, node: Node.Index) ?Node.Index {
+    if (tree.nodeTag(node) != .fn_decl) return null;
+    const proto_node, const body = tree.nodeData(node).node_and_node;
+    var buffer: [1]Node.Index = undefined;
+    const proto = tree.fullFnProto(&buffer, proto_node).?;
+    const return_type = proto.ast.return_type.unwrap() orelse return null;
+    if (tree.nodeTag(return_type) != .identifier) return null;
+    if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(return_type)), "type")) return null;
+    return body;
+}
+
+/// The initializer of the `const` among `statements` that the identifier
+/// `value` names.
+fn localInit(tree: *const Ast, statements: []const Node.Index, value: Node.Index) ?Node.Index {
+    if (tree.nodeTag(value) != .identifier) return null;
+    const name = tree.tokenSlice(tree.nodeMainToken(value));
+    for (statements) |local| {
+        const var_decl = tree.fullVarDecl(local) orelse continue;
+        if (!std.mem.eql(u8, tree.tokenSlice(var_decl.ast.mut_token + 1), name)) continue;
+        return var_decl.ast.init_node.unwrap() orelse continue;
+    }
+    return null;
+}
+
+/// The declaration a container's member `node` makes, if it makes one: a
+/// test, a `comptime` block and a tuple's field make none.
+fn declAt(tree: *const Ast, in: ContainerId, node: Node.Index, named_fields: bool) ?Decl {
+    if (tree.fullVarDecl(node)) |var_decl| {
+        const name_token = var_decl.ast.mut_token + 1;
+        return .{
+            .name = identifier(tree, name_token),
+            .kind = if (tree.tokenTag(var_decl.ast.mut_token) == .keyword_const) .constant else .variable,
+            .is_pub = var_decl.visib_token != null,
+            .container = in,
+            .node = node,
+            .name_token = name_token,
+            .first_token = var_decl.firstToken(),
+        };
+    }
+    var buffer: [1]Node.Index = undefined;
+    if (tree.fullFnProto(&buffer, node)) |proto| {
+        const name_token = proto.name_token orelse return null;
+        return .{
+            .name = identifier(tree, name_token),
+            .kind = .function,
+            .is_pub = proto.visib_token != null,
+            .container = in,
+            .node = node,
+            .name_token = name_token,
+            .first_token = proto.firstToken(),
+        };
+    }
+    if (tree.fullContainerField(node)) |full_field| {
+        var field = full_field;
+        if (named_fields) field.convertToNonTupleLike(tree);
+        if (field.ast.tuple_like) return null;
+        return .{
+            .name = identifier(tree, field.ast.main_token),
+            .kind = .field,
+            .is_pub = true,
+            .container = in,
+            .node = node,
+            .name_token = field.ast.main_token,
+            .first_token = field.firstToken(),
+        };
+    }
+    return null;
+}
+
+/// The name an identifier token gives, `@"a b"` as `a b`.
+pub fn identifier(tree: *const Ast, token: Ast.TokenIndex) []const u8 {
+    const text = tree.tokenSlice(token);
+    if (std.mem.startsWith(u8, text, "@\"") and text.len >= 3) return text[2 .. text.len - 1];
+    return text;
+}
+
+/// A small std, in the shapes the real one uses.
+const fixture = [_]Source.MemoryFile{
+    .{ .path = "std.zig", .text =
+    \\pub const mem = @import("mem.zig");
+    \\pub const fs = @import("fs.zig");
+    \\pub const Io = @import("Io.zig");
+    \\pub const array_list = @import("array_list.zig");
+    \\pub const lang = @import("lang.zig");
+    \\/// Deprecated; use `lang`.
+    \\///
+    \\/// To be removed after Zig 0.17.0.
+    \\pub const builtin = lang;
+    \\pub fn ArrayList(comptime T: type) type {
+    \\    return array_list.Aligned(T, null);
+    \\}
+    \\/// Deprecated; use `ArrayList`.
+    \\pub const ArrayListUnmanaged = ArrayList;
+    \\pub const meta = struct {
+    \\    pub const fields = @compileError("deprecated in favor of @typeInfo");
+    \\    const hidden = 1;
+    \\};
+    \\pub const os = if (true) @import("mem.zig") else @import("fs.zig");
+    \\pub const loop = loop2;
+    \\const loop2 = loop;
+    \\pub const missing = @import("nowhere.zig");
+    \\pub const broken = @import("broken.zig");
+    \\test "a test is no declaration" {}
+    \\
+    },
+    .{ .path = "mem.zig", .text =
+    \\const std = @import("std.zig");
+    \\pub const Allocator = @import("mem/Allocator.zig");
+    \\/// Deprecated in favor of `find`.
+    \\pub const indexOf = find;
+    \\pub fn find(comptime T: type, haystack: []const T, needle: []const T) ?usize {
+    \\    _ = haystack;
+    \\    _ = needle;
+    \\    return null;
+    \\}
+    \\
+    },
+    .{ .path = "mem/Allocator.zig", .text =
+    \\ptr: *anyopaque,
+    \\pub fn print(a: @This()) void {
+    \\    _ = a;
+    \\}
+    \\pub const Error = error{OutOfMemory};
+    \\
+    },
+    .{ .path = "fs.zig", .text =
+    \\/// Deprecated, use `std.Io.Dir.path`.
+    \\pub const path = @import("fs/path.zig");
+    \\
+    },
+    .{ .path = "fs/path.zig", .text =
+    \\/// Deprecated in favor of `resolveAlloc`.
+    \\pub const resolve = resolveAlloc;
+    \\pub fn resolveAlloc() void {}
+    \\
+    },
+    .{ .path = "Io.zig", .text =
+    \\const std = @import("std");
+    \\pub const Dir = struct {
+    \\    pub const path = std.fs.path;
+    \\    handle: i32,
+    \\};
+    \\
+    },
+    .{ .path = "array_list.zig", .text =
+    \\pub fn Aligned(comptime T: type, comptime alignment: ?u8) type {
+    \\    _ = alignment;
+    \\    return struct {
+    \\        const Self = @This();
+    \\        items: []T,
+    \\        pub const empty: Self = .{ .items = &.{} };
+    \\        pub fn last(self: Self) ?T {
+    \\            _ = self;
+    \\            return null;
+    \\        }
+    \\        /// Deprecated in favor of `last`
+    \\        pub const getLastOrNull = last;
+    \\    };
+    \\}
+    \\pub fn Named(comptime T: type) type {
+    \\    const Inner = struct {
+    \\        pub fn get() T {}
+    \\    };
+    \\    return Inner;
+    \\}
+    \\pub fn notAType() u8 {
+    \\    return 0;
+    \\}
+    \\
+    },
+    .{ .path = "lang.zig", .text =
+    \\pub const Optimize = enum {
+    \\    debug,
+    \\    safe,
+    \\    /// Deprecated, to be removed after 0.18.0
+    \\    pub const Debug: @This() = .debug;
+    \\};
+    \\/// Deprecated, to be removed after 0.18.0
+    \\pub const OptimizeMode = Optimize;
+    \\pub const Tagged = union(enum) {
+    \\    none,
+    \\    some: u8,
+    \\};
+    \\pub const Pair = struct { u8, u8 };
+    \\
+    },
+    .{ .path = "broken.zig", .text = "pub const x = ;\n" },
+};
+
+/// The fixture as an index, `std` its module.
+fn testIndex() !struct { Index, ContainerId } {
+    var index: Index = .init(std.testing.allocator, .{ .memory = &fixture });
+    errdefer index.deinit();
+    const root = (try index.addModule("std", "std.zig")).?;
+    return .{ index, root };
+}
+
+/// The names of what `path`, split at its dots, resolves to from `root`,
+/// each with the file it is declared in: `mem@std.zig indexOf@mem.zig`.
+fn expectResolves(index: *Index, root: ContainerId, path: []const u8, expected: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(gpa);
+    var it = std.mem.splitScalar(u8, path, '.');
+    while (it.next()) |name| try names.append(gpa, name);
+    const found = try gpa.alloc(DeclId, names.items.len);
+    defer gpa.free(found);
+    const n = try index.resolve(root, names.items, true, found);
+    var text: Io.Writer.Allocating = .init(gpa);
+    defer text.deinit();
+    for (found[0..n], 0..) |id, i| {
+        if (i > 0) try text.writer.writeByte(' ');
+        try text.writer.print("{s}@{s}", .{ index.decl(id).name, index.fileOf(id).path });
+    }
+    try std.testing.expectEqualStrings(expected, text.written());
+}
+
+test "resolve: through an import, to an alias" {
+    var index, const root = try testIndex();
+    defer index.deinit();
+    try expectResolves(&index, root, "mem.indexOf", "mem@std.zig indexOf@mem.zig");
+    try expectResolves(&index, root, "mem.find", "mem@std.zig find@mem.zig");
+    // A file that is a struct, and a member of it.
+    try expectResolves(&index, root, "mem.Allocator.print", "mem@std.zig Allocator@mem.zig print@mem" ++ Io.Dir.path.sep_str ++ "Allocator.zig");
+    try expectResolves(&index, root, "mem.Allocator.ptr", "mem@std.zig Allocator@mem.zig ptr@mem" ++ Io.Dir.path.sep_str ++ "Allocator.zig");
+}
+
+test "resolve: each name is the declaration written, not what an alias leads to" {
+    var index, const root = try testIndex();
+    defer index.deinit();
+    // `fs.path` is declared in fs.zig, and deprecated there.
+    try expectResolves(&index, root, "fs.path.resolve", "fs@std.zig path@fs.zig resolve@fs" ++ Io.Dir.path.sep_str ++ "path.zig");
+    // `Io.Dir.path` is an alias of it, declared in Io.zig, and is not.
+    try expectResolves(&index, root, "Io.Dir.path.resolve", "Io@std.zig Dir@Io.zig path@Io.zig resolve@fs" ++ Io.Dir.path.sep_str ++ "path.zig");
+    // Two aliases in a row.
+    try expectResolves(&index, root, "builtin.OptimizeMode.safe", "builtin@std.zig OptimizeMode@lang.zig safe@lang.zig");
+}
+
+test "resolve: a function that returns a type leads to the container it returns" {
+    var index, const root = try testIndex();
+    defer index.deinit();
+    try expectResolves(&index, root, "ArrayList.getLastOrNull", "ArrayList@std.zig getLastOrNull@array_list.zig");
+    try expectResolves(&index, root, "ArrayListUnmanaged.empty", "ArrayListUnmanaged@std.zig empty@array_list.zig");
+    try expectResolves(&index, root, "array_list.Aligned.items", "array_list@std.zig Aligned@array_list.zig items@array_list.zig");
+    // Returned by the name of a `const` in the body.
+    try expectResolves(&index, root, "array_list.Named.get", "array_list@std.zig Named@array_list.zig get@array_list.zig");
+    try expectResolves(&index, root, "array_list.notAType.x", "array_list@std.zig notAType@array_list.zig");
+}
+
+test "resolve: enum tags and union fields are members, a tuple's types are not" {
+    var index, const root = try testIndex();
+    defer index.deinit();
+    try expectResolves(&index, root, "lang.Optimize.debug", "lang@std.zig Optimize@lang.zig debug@lang.zig");
+    try expectResolves(&index, root, "lang.Optimize.Debug", "lang@std.zig Optimize@lang.zig Debug@lang.zig");
+    try expectResolves(&index, root, "lang.Tagged.none", "lang@std.zig Tagged@lang.zig none@lang.zig");
+    try expectResolves(&index, root, "lang.Tagged.some", "lang@std.zig Tagged@lang.zig some@lang.zig");
+    try expectResolves(&index, root, "lang.Pair.u8", "lang@std.zig Pair@lang.zig");
+}
+
+test "resolve: stops at what it cannot read, and never guesses" {
+    var index, const root = try testIndex();
+    defer index.deinit();
+    try expectResolves(&index, root, "nope.find", "");
+    try expectResolves(&index, root, "mem.nope", "mem@std.zig");
+    // Not pub.
+    try expectResolves(&index, root, "meta.hidden", "meta@std.zig");
+    try expectResolves(&index, root, "mem.std", "mem@std.zig");
+    // An `if` could be either.
+    try expectResolves(&index, root, "os.find", "os@std.zig");
+    // Aliases of each other.
+    try expectResolves(&index, root, "loop.x", "loop@std.zig");
+    // A file that is not there, and one that does not parse.
+    try expectResolves(&index, root, "missing.x", "missing@std.zig");
+    try expectResolves(&index, root, "broken.x", "broken@std.zig");
+    try std.testing.expectEqual(1, index.unparsed);
+    // A function's member, or a field's.
+    try expectResolves(&index, root, "mem.find.x", "mem@std.zig find@mem.zig");
+    try expectResolves(&index, root, "Io.Dir.handle.x", "Io@std.zig Dir@Io.zig handle@Io.zig");
+}
+
+test "aliasOf, tombstone, doc and line" {
+    const gpa = std.testing.allocator;
+    var index, const root = try testIndex();
+    defer index.deinit();
+    var found: [2]DeclId = undefined;
+
+    try std.testing.expectEqual(2, try index.resolve(root, &.{ "mem", "indexOf" }, true, &found));
+    const index_of = found[1];
+    const find = (try index.aliasOf(index_of)).?;
+    try std.testing.expectEqualStrings("find", index.decl(find).name);
+    try std.testing.expectEqual(null, try index.aliasOf(find));
+    try std.testing.expectEqual(4, index.line(index_of));
+    const index_of_doc = try index.doc(gpa, index_of);
+    defer gpa.free(index_of_doc);
+    try std.testing.expectEqualStrings("Deprecated in favor of `find`.", index_of_doc);
+    const find_doc = try index.doc(gpa, find);
+    defer gpa.free(find_doc);
+    try std.testing.expectEqualStrings("", find_doc);
+
+    // An alias through a path, into another file.
+    try std.testing.expectEqual(1, try index.resolve(root, &.{"builtin"}, true, &found));
+    try std.testing.expectEqualStrings("lang", index.decl((try index.aliasOf(found[0])).?).name);
+    const builtin_doc = try index.doc(gpa, found[0]);
+    defer gpa.free(builtin_doc);
+    try std.testing.expectEqualStrings("Deprecated; use `lang`.\n\nTo be removed after Zig 0.17.0.", builtin_doc);
+    try std.testing.expectEqual(null, index.tombstone(found[0]));
+
+    try std.testing.expectEqual(2, try index.resolve(root, &.{ "meta", "fields" }, true, &found));
+    try std.testing.expectEqualStrings("deprecated in favor of @typeInfo", index.tombstone(found[1]).?);
+
+    // A declaration inside a container, with its own doc comment.
+    var three: [3]DeclId = undefined;
+    try std.testing.expectEqual(3, try index.resolve(root, &.{ "lang", "Optimize", "Debug" }, true, &three));
+    const debug_doc = try index.doc(gpa, three[2]);
+    defer gpa.free(debug_doc);
+    try std.testing.expectEqualStrings("Deprecated, to be removed after 0.18.0", debug_doc);
+}
+
+test "lookup: a name is found in the container around the one it is used in" {
+    var index, const root = try testIndex();
+    defer index.deinit();
+    var found: [2]DeclId = undefined;
+    try std.testing.expectEqual(2, try index.resolve(root, &.{ "Io", "Dir" }, true, &found));
+    const dir = (try index.leadsTo(found[1])).?;
+    // `std` is declared in Io.zig, outside `Dir`.
+    try std.testing.expectEqualStrings("std", index.decl(index.lookup(dir, "std").?).name);
+    try std.testing.expectEqual(null, index.lookup(dir, "mem"));
+    try std.testing.expectEqual(dir, index.decl(index.lookup(dir, "handle").?).container);
+}
+
+/// An index of the std of the Zig that built the tests.
+fn realStd(arena: Allocator) !struct { Index, ContainerId, Io.Dir } {
+    const zig_env = @import("zig_env.zig");
+    const io = std.testing.io;
+    const found = try zig_env.find(std.testing.allocator, arena, io, .{ .zig_exe = @import("test_options").zig_exe });
+    var dir = try Io.Dir.cwd().openDir(io, found.std_dir, .{});
+    errdefer dir.close(io);
+    var index: Index = .init(std.testing.allocator, .{ .dir = .{ .io = io, .dir = dir } });
+    errdefer index.deinit();
+    const root = (try index.addModule("std", "std.zig")).?;
+    return .{ index, root, dir };
+}
+
+test "the real std: the paths the rules will ask about resolve" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    var index, const root, var dir = try realStd(arena_state.allocator());
+    defer dir.close(std.testing.io);
+    defer index.deinit();
+    const sep = Io.Dir.path.sep_str;
+
+    try expectResolves(&index, root, "mem.indexOf", "mem@std.zig indexOf@mem.zig");
+    var found: [3]DeclId = undefined;
+    try std.testing.expectEqual(2, try index.resolve(root, &.{ "mem", "indexOf" }, true, &found));
+    try std.testing.expectEqualStrings("find", index.decl((try index.aliasOf(found[1])).?).name);
+
+    // Each passes through two declarations std marks deprecated.
+    try expectResolves(&index, root, "fs.path.resolve", "fs@std.zig path@fs.zig resolve@fs" ++ sep ++ "path.zig");
+    try expectResolves(&index, root, "builtin.OptimizeMode", "builtin@std.zig OptimizeMode@lang.zig");
+    // The same file by the name that is not deprecated.
+    try expectResolves(&index, root, "Io.Dir.path.resolve", "Io@std.zig Dir@Io.zig path@Io" ++ sep ++ "Dir.zig resolve@fs" ++ sep ++ "path.zig");
+
+    // A generic container's members, through the function and its alias.
+    try expectResolves(&index, root, "ArrayList.getLastOrNull", "ArrayList@std.zig getLastOrNull@array_list.zig");
+    try expectResolves(&index, root, "ArrayListUnmanaged.empty", "ArrayListUnmanaged@std.zig empty@array_list.zig");
+    try expectResolves(&index, root, "Build.Step.Run.addOutputFileArg", "Build@std.zig Step@Build.zig Run@Build" ++ sep ++ "Step.zig addOutputFileArg@Build" ++ sep ++ "Step" ++ sep ++ "Run.zig");
+    try expectResolves(&index, root, "fmt.allocPrint", "fmt@std.zig allocPrint@fmt.zig");
+    try expectResolves(&index, root, "lang.Optimize.ReleaseSafe", "lang@std.zig Optimize@lang.zig ReleaseSafe@lang.zig");
+    try std.testing.expectEqual(2, try index.resolve(root, &.{ "meta", "fields" }, true, &found));
+    try std.testing.expectEqualStrings("deprecated in favor of @typeInfo", index.tombstone(found[1]).?);
+}
+
+test "the real std: every container a pub name leads to can be listed" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    var index, const root, var dir = try realStd(arena_state.allocator());
+    defer dir.close(std.testing.io);
+    defer index.deinit();
+    var seen: std.AutoHashMapUnmanaged(ContainerId, void) = .empty;
+    defer seen.deinit(gpa);
+    var queue: std.ArrayList(ContainerId) = .empty;
+    defer queue.deinit(gpa);
+    try queue.append(gpa, root);
+    try seen.put(gpa, root, {});
+    var pub_decls: usize = 0;
+    while (queue.pop()) |at| {
+        for (index.container(at).order) |id| {
+            if (!index.decl(id).is_pub) continue;
+            pub_decls += 1;
+            const next = try index.leadsTo(id) orelse continue;
+            if ((try seen.getOrPut(gpa, next)).found_existing) continue;
+            try queue.append(gpa, next);
+        }
+    }
+    try std.testing.expectEqual(0, index.unparsed);
+    try std.testing.expect(index.files.items.len > 300);
+    try std.testing.expect(pub_decls > 20_000);
+}

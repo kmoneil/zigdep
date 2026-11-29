@@ -1,0 +1,22 @@
+// gnarl's classes for zigdep (github.com/kmoneil/gnarl; `gnarl skill`
+// explains them). `zig build test` runs `gnarl --check .`, which fails a
+// function over a critical limit unless complexity.baseline holds it at
+// that number or above.
+.{
+    // The gnarl release the code is judged by. A gnarl that counts
+    // otherwise, or is newer, refuses `--check` and names both releases,
+    // so a commit cannot pass on one gnarl and fail on another.
+    .gnarl = "0.10.0",
+    // What every file checked goes through: the walk that finds it, the
+    // check that parses it, and the child nodes asked for node by node.
+    .hot = .{
+        "src/walk.zig",
+        "src/check.zig",
+        "src/children.zig",
+    },
+    // What runs no check: the build, the case corpus's runner and the
+    // golden list's writer.
+    .cold = .{ "build.zig", "src/cases.zig", "src/golden.zig" },
+    // The case corpus: code read by the tests as data.
+    .exclude = .{"test/cases"},
+}
