@@ -11,29 +11,41 @@ const Writer = std.Io.Writer;
 
 const Fix = @import("report.zig").Finding.Fix;
 
-/// `source` with `fixes` made, and how many were. They are made in the
-/// order they start in, and one that starts before the one before it
-/// ends is not made: it is inside what that one rewrote, and is there to
-/// make again in what comes of it. Allocated with `arena`.
+/// `source` with `fixes` made, and how many were: those `chosen` gives.
+/// Allocated with `arena`.
 pub fn apply(arena: Allocator, source: []const u8, fixes: []const Fix) Allocator.Error!struct { [:0]u8, usize } {
+    const made = try chosen(arena, fixes);
+    var out: std.ArrayList(u8) = .empty;
+    var at: usize = 0;
+    for (made) |fix| {
+        try out.appendSlice(arena, source[at..fix.start]);
+        try out.appendSlice(arena, fix.text);
+        at = fix.end;
+    }
+    try out.appendSlice(arena, source[at..]);
+    return .{ try out.toOwnedSliceSentinel(arena, 0), made.len };
+}
+
+/// The fixes `apply` makes, in the order they start in. One that starts
+/// before the one before it ends is not made: it is inside what that one
+/// rewrote, and is there to make again in what comes of it. Allocated
+/// with `arena`.
+pub fn chosen(arena: Allocator, fixes: []const Fix) Allocator.Error![]const Fix {
     const ordered = try arena.dupe(Fix, fixes);
     std.mem.sort(Fix, ordered, {}, struct {
         fn before(_: void, a: Fix, b: Fix) bool {
             return a.start < b.start;
         }
     }.before);
-    var out: std.ArrayList(u8) = .empty;
+    var kept: usize = 0;
     var at: usize = 0;
-    var made: usize = 0;
     for (ordered) |fix| {
         if (fix.start < at) continue;
-        try out.appendSlice(arena, source[at..fix.start]);
-        try out.appendSlice(arena, fix.text);
+        ordered[kept] = fix;
+        kept += 1;
         at = fix.end;
-        made += 1;
     }
-    try out.appendSlice(arena, source[at..]);
-    return .{ try out.toOwnedSliceSentinel(arena, 0), made };
+    return ordered[0..kept];
 }
 
 /// What becomes of a line from one text to the other.

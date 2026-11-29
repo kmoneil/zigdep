@@ -177,6 +177,23 @@ pub const Run = struct {
         return kept.items;
     }
 
+    /// Keeps of the names `take` found more uses of than held, from the
+    /// `from`th on, those `reported` has a use of: a run narrowed to some
+    /// lines says nothing of a name it reports no use of.
+    pub fn keepOver(run: *Run, from: usize, reported: []const Finding) void {
+        var kept = from;
+        for (run.over.items[from..]) |change| {
+            for (reported) |finding| {
+                const item = heldItem(finding) orelse continue;
+                if (!std.mem.eql(u8, item, change.item)) continue;
+                run.over.items[kept] = change;
+                kept += 1;
+                break;
+            }
+        }
+        run.over.shrinkRetainingCapacity(kept);
+    }
+
     /// The names with fewer uses than the baseline holds, in the files
     /// this run checked: what an update would take out. Allocated with
     /// the run's arena.
@@ -305,6 +322,23 @@ test "Run.take: a check passes over what is held, and reports every use of a nam
     try std.testing.expectEqualStrings("b.zig", fell[0].path);
     try std.testing.expectEqual(0, fell[0].now);
     try std.testing.expectEqual(1, fell[0].held);
+}
+
+test "Run.keepOver: a name over what is held stays said only if one of its uses is reported" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bad: usize = 0;
+    var run: Run = .{ .arena = arena, .mode = .check, .held = try Baseline.parse(arena, "a.zig\tstd.old\t1\n", &bad) };
+    _ = try run.take("z.zig", &.{use("std.old", 1)});
+    const from = run.over.items.len;
+    _ = try run.take("a.zig", &.{ use("std.old", 1), use("std.old", 2), use("std.new", 3) });
+    try std.testing.expectEqual(3, run.over.items.len);
+    run.keepOver(from, &.{use("std.new", 3)});
+    // z.zig's, from before, is not touched.
+    try std.testing.expectEqual(2, run.over.items.len);
+    try std.testing.expectEqualStrings("z.zig", run.over.items[0].path);
+    try std.testing.expectEqualStrings("std.new", run.over.items[1].item);
 }
 
 test "Run.take and updated: an update reports no deprecated name, and writes what is there now" {

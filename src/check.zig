@@ -9,6 +9,7 @@ const allow = @import("allow.zig");
 const baseline_zig = @import("baseline.zig");
 const builtins = @import("builtins.zig");
 const deprecated = @import("deprecated.zig");
+const diff = @import("diff.zig");
 const fix_zig = @import("fix.zig");
 const Index = @import("index.zig").Index;
 const markers = @import("markers.zig");
@@ -19,8 +20,10 @@ const World = @import("world.zig").World;
 pub const Error = Index.Error || Writer.Error;
 
 /// What a run is narrowed to, for working through a large tree a part at
-/// a time. A finding the run is narrowed away from is not written and does
-/// not count; an allow comment that suppresses nothing is always written.
+/// a time, or through a change. A finding the run is narrowed away from is
+/// not written and does not count. An allow comment that suppresses
+/// nothing is written whatever the names narrowed to, and with `changed`
+/// when its line or the line it excuses is one.
 pub const Only = struct {
     /// `std.mem`: that name and every name under it.
     prefix: ?[]const u8 = null,
@@ -29,6 +32,20 @@ pub const Only = struct {
     /// The baseline, when the run has one: what it holds of a file's
     /// findings is passed over, after the narrowing above.
     baseline: ?*baseline_zig.Run = null,
+    /// With `--diff`, the bytes of the file's lines the change touched: a
+    /// finding is taken only on one of them, after the baseline has had
+    /// the file whole. Null for every line.
+    changed: ?[]const diff.Span = null,
+
+    /// Whether `finding`, in `source`, is on a line `changed` holds.
+    fn onChanged(only: Only, source: []const u8, finding: Finding) bool {
+        const changed = only.changed orelse return true;
+        if (diff.touches(changed, source, finding.offset)) return true;
+        if (finding.kind != .allow) return false;
+        // An allow comment left over a line the change fixed.
+        const excused = allow.excused(source, finding.offset) orelse return false;
+        return diff.touches(changed, source, excused);
+    }
 
     fn takes(only: Only, finding: Finding) bool {
         if (finding.rule() == null) return true;
@@ -90,9 +107,30 @@ pub fn checkSource(gpa: Allocator, path: []const u8, source: [:0]const u8, world
     for (try findings(arena, &tree, world)) |finding| {
         if (only.takes(finding)) try taken.append(arena, finding);
     }
-    const kept: []const Finding = if (only.baseline) |baseline| try baseline.take(path, taken.items) else taken.items;
+    const kept = try narrow(arena, path, source, only, taken.items);
     for (kept) |finding| try out.finding(path, report.location(source, finding.offset), finding);
     return kept.len;
+}
+
+/// Of `taken`, the findings of the file at `path` the names narrowed to,
+/// what to report: what the baseline does not hold of the file whole,
+/// and of that what is on a changed line. Allocated with `arena`.
+fn narrow(arena: Allocator, path: []const u8, source: []const u8, only: Only, taken: []const Finding) Allocator.Error![]const Finding {
+    const baseline = only.baseline orelse return onChanged(arena, source, only, taken);
+    const from = baseline.over.items.len;
+    const kept = try onChanged(arena, source, only, try baseline.take(path, taken));
+    if (only.changed != null) baseline.keepOver(from, kept);
+    return kept;
+}
+
+/// Those of `all` on a line `only.changed` holds. Allocated with `arena`.
+fn onChanged(arena: Allocator, source: []const u8, only: Only, all: []const Finding) Allocator.Error![]const Finding {
+    if (only.changed == null) return all;
+    var kept: std.ArrayList(Finding) = .empty;
+    for (all) |finding| {
+        if (only.onChanged(source, finding)) try kept.append(arena, finding);
+    }
+    return kept.items;
 }
 
 /// What `--fix` makes of one file.
@@ -104,6 +142,9 @@ pub const Fixed = struct {
     rewritten: usize = 0,
     /// How many uses are left as they are, by why.
     left: std.EnumArray(Finding.Left, usize) = .initFill(0),
+    /// With `source`, where the changed lines are in it: as `Only.changed`
+    /// was, moved by the rewrites.
+    changed: ?[]const diff.Span = null,
 };
 
 /// How many times a file's rewrites are made over: a rewrite inside
@@ -123,19 +164,25 @@ pub const FixError = Index.Error || error{
 /// Allocated with `arena`; `gpa` holds the trees while they are read.
 pub fn fixSource(gpa: Allocator, arena: Allocator, source: [:0]const u8, world: *World, only: Only) FixError!Fixed {
     var fixed: Fixed = .{};
+    // What each pass takes: with `--diff`, the changed lines as they are
+    // in its text.
+    var pass_only = only;
     var text = source;
     for (0..max_passes) |pass| {
-        const fixes = try fixesIn(gpa, arena, text, world, only, &fixed.left) orelse {
+        const fixes = try fixesIn(gpa, arena, text, world, pass_only, &fixed.left) orelse {
             // A file that does not parse is the check's to report; a
             // rewrite that does not is no rewrite.
             return if (pass == 0) fixed else error.FixDidNotHold;
         };
         if (fixes.len == 0) {
             if (pass > 0) fixed.source = text;
+            fixed.changed = pass_only.changed;
             return fixed;
         }
-        text, const made = try fix_zig.apply(arena, text, fixes);
-        fixed.rewritten += made;
+        const made = try fix_zig.chosen(arena, fixes);
+        if (pass_only.changed) |changed| pass_only.changed = try diff.mapSpans(arena, changed, made);
+        text, const count = try fix_zig.apply(arena, text, made);
+        fixed.rewritten += count;
     }
     return error.FixDidNotHold;
 }
@@ -150,7 +197,7 @@ fn fixesIn(gpa: Allocator, arena: Allocator, text: [:0]const u8, world: *World, 
     // What is left is what is left when there is no more to rewrite.
     left.* = .initFill(0);
     for (try findings(arena, &tree, world)) |finding| {
-        if (!only.takes(finding)) continue;
+        if (!only.takes(finding) or !only.onChanged(text, finding)) continue;
         if (finding.fix) |fix| {
             try fixes.append(arena, fix);
         } else if (finding.left) |why| left.getPtr(why).* += 1;
@@ -341,6 +388,23 @@ test "--removed-by: what std says is gone by that Zig" {
         \\    hint: to be removed after 0.18.0
         \\
     );
+}
+
+test "--diff: a finding on a changed line, an allow comment on its own or the one it excuses, a parse error wherever it is" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // Line 4, and line 8, which the allow comment on line 7 excuses.
+    const changed = try diff.spans(arena, narrowed, .{ .changed = &.{ .{ .first = 4, .last = 4 }, .{ .first = 8, .last = 8 } } });
+    try expectOnly(.{ .changed = changed }, "a.zig", narrowed, 2,
+        \\a.zig:4:13: deprecated: std.mem.old
+        \\    hint: to be removed in 0.18.0
+        \\a.zig:7:5: allow: suppresses nothing: no deprecated finding on the line below it
+        \\    hint: delete it, or move it directly above the line it excuses
+        \\
+    );
+    try expectOnly(.{ .changed = &.{} }, "a.zig", narrowed, 0, "");
+    try expectOnly(.{ .changed = &.{} }, "src/bad.zig", "const a = 1;\nfn f( {}\n", 1, "src/bad.zig:2:7: error: expected type expression, found '{'\n");
 }
 
 test "parseVersion: three parts, or two" {

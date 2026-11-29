@@ -70,14 +70,21 @@ pub fn firstWord(text: []const u8) []const u8 {
 ```
 
 For many findings, `zigdep --fix <paths>` rewrites the ones that are a
-plain rename and reports the rest (`zigdep skill fix`). `--summary` ends
+plain rename and reports the rest (`zigdep skill fix`).
+
+In a tree with old uses all over it, `zigdep --diff HEAD <paths>` reports
+only what is on a line changed since the last commit, and all of a file
+git does not track yet: the uses you wrote, not those that were there.
+`--diff origin/main` covers a branch. Committing a finding does not fix
+it; it only takes it out of what `--diff HEAD` sees. `--summary` ends
 a run with a line on stderr: how many files were checked, against which
 Zig, and what was found. Check that line names the Zig the project
 builds with: a clean run against another Zig says nothing. `--zig-exe
 <path>` reads another zig's standard library.
 
 **Exit status:** 0 nothing reported, 1 a finding or a file that does not
-parse, 2 a usage error or a path that could not be read.
+parse, 2 a usage error, a path that could not be read, or with `--diff`
+no git, no work tree or no such commit.
 
 ## What it does not see
 
@@ -255,6 +262,9 @@ holds, a count for each file and name, and reports only what is new. Then:
   more in, and is a person's call, not a way to make a finding go away:
   ask before using it.
 - `zigdep --fix --check <paths>` rewrites what can be rewritten first.
+- `zigdep --check --diff HEAD <paths>` narrows that to the lines you
+  changed: where a name has one use too many, it shows those on changed
+  lines, which is where the one you wrote is.
 
 ### output
 

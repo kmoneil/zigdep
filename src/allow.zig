@@ -72,6 +72,27 @@ pub fn covering(source: []const u8, line_start: usize, rule: Rule) ?usize {
     return null;
 }
 
+/// Where the line an allow comment at byte `start` of `source` excuses
+/// starts: the first after the comment's own that is not a `//` comment
+/// line. Null when there is none.
+pub fn excused(source: []const u8, start: usize) ?usize {
+    var at = (std.mem.findScalarPos(u8, source, start, '\n') orelse return null) + 1;
+    while (at < source.len) {
+        const end = std.mem.findScalarPos(u8, source, at, '\n') orelse source.len;
+        if (!std.mem.startsWith(u8, std.mem.trimStart(u8, source[at..end], " \t"), "//")) return at;
+        at = end + 1;
+    }
+    return null;
+}
+
+test "excused: the line under the comment lines, or none" {
+    const source = "    // zigdep: allow deprecated why\n    // and more\n    f(); // zigdep: allow x\ng();\n// last\n";
+    try std.testing.expectEqual(std.mem.find(u8, source, "    f").?, excused(source, 4).?);
+    try std.testing.expectEqual(std.mem.find(u8, source, "g();").?, excused(source, std.mem.find(u8, source, "// zigdep: allow x").?).?);
+    try std.testing.expectEqual(null, excused(source, std.mem.find(u8, source, "// last").?));
+    try std.testing.expectEqual(null, excused("// zigdep: allow deprecated why", 0));
+}
+
 /// The report for an allow comment that suppressed nothing. Allocated
 /// with `arena`.
 pub fn unused(arena: Allocator, comment: Comment) Allocator.Error!Finding {

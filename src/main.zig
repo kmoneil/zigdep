@@ -8,6 +8,7 @@ const build_options = @import("build_options");
 const test_options = @import("test_options");
 const baseline = @import("baseline.zig");
 const check = @import("check.zig");
+const diff = @import("diff.zig");
 const fix = @import("fix.zig");
 const Index = @import("index.zig").Index;
 const query = @import("query.zig");
@@ -19,8 +20,8 @@ const zig_env = @import("zig_env.zig");
 
 const usage =
     \\Usage: zigdep [--exclude <path>]... [--format <format>] [--summary]
-    \\              [--only <name>] [--removed-by <version>] [--fix [--dry-run]]
-    \\              [--check | --update-baseline [--raise]]
+    \\              [--only <name>] [--removed-by <version>] [--diff <ref>]
+    \\              [--fix [--dry-run]] [--check | --update-baseline [--raise]]
     \\              [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
     \\       zigdep list [--format text|md|json] [<name>]
     \\       zigdep explain <name>...
@@ -60,6 +61,14 @@ const usage =
     \\  --removed-by <version>
     \\                        Report only uses of what the standard library
     \\                        says is gone by this Zig: 0.18.0.
+    \\  --diff <ref>          Report only what is on a line changed since this
+    \\                        commit, as git diff <ref> shows it: HEAD for
+    \\                        what is not committed yet, origin/main for a
+    \\                        branch. A file git does not track, and does not
+    \\                        ignore, has every line changed. An allow comment
+    \\                        is reported when its line or the one it excuses
+    \\                        changed, and a parse error in a changed file
+    \\                        always.
     \\  --fix                 Rewrite each use of a name that is the same
     \\                        declaration under a new name (std.mem.indexOf
     \\                        to std.mem.find), then report what is left. On
@@ -87,8 +96,8 @@ const usage =
     \\from being reported. One that suppresses nothing is reported itself.
     \\
     \\Exit status: 0 if nothing was reported, 1 if a finding or parse error
-    \\was, 2 on a usage error or a path that could not be read or holds no
-    \\.zig file to check.
+    \\was, 2 on a usage error, a path that could not be read or holds no .zig
+    \\file to check, or with --diff when git cannot say what changed.
     \\
 ;
 
@@ -116,11 +125,11 @@ pub fn main(init: std.process.Init) !u8 {
     };
 
     const cwd = Io.Dir.cwd();
-    var files: std.ArrayList([]const u8) = .empty;
-    var unreadable = switch (command) {
-        .run => |run| try collect(arena, io, cwd, run, &files),
-        else => false,
+    const listed: Listed = switch (command) {
+        .run => |run| try listTargets(arena, io, run) orelse return 2,
+        else => .{},
     };
+    var unreadable = listed.unreadable;
 
     const found = try stdDir(gpa, arena, io, .{
         .lib_dir = from.zig_lib_dir,
@@ -157,13 +166,51 @@ pub fn main(init: std.process.Init) !u8 {
         },
         else => unreachable,
     };
-    if (try checkFiles(gpa, io, files.items, &world, run, found, out)) unreadable = true;
+    if (try checkFiles(gpa, io, listed.targets, &world, run, found, out)) unreadable = true;
     return if (unreadable) 2 else @intFromBool(world.reported > 0);
 }
 
-/// Checks `files` as `run` asks and writes what is found to `out`. Says of
-/// each file that cannot be read, and returns whether there was one.
-fn checkFiles(gpa: std.mem.Allocator, io: Io, files: []const []const u8, world: *World, run: Run, found: zig_env.Found, out: *Io.Writer) !bool {
+/// A file to check, and with `--diff` the lines of it the change touched.
+const Target = struct {
+    path: []const u8,
+    /// Null for every line.
+    changed: ?diff.Lines.Some = null,
+};
+
+/// What a run's paths name to check.
+const Listed = struct {
+    targets: []const Target = &.{},
+    /// A path could not be read, or holds nothing to check.
+    unreadable: bool = false,
+};
+
+/// Lists what the paths of `run` name, as `collect` does: with `--diff`,
+/// only the files the change touched, each with its lines. Null, having
+/// said why, when git cannot say what changed.
+fn listTargets(arena: std.mem.Allocator, io: Io, run: Run) !?Listed {
+    var files: std.ArrayList([]const u8) = .empty;
+    const unreadable = try collect(arena, io, Io.Dir.cwd(), run, &files);
+    const targets = try arena.alloc(Target, files.items.len);
+    const ref = run.diff orelse {
+        for (files.items, targets) |path, *target| target.* = .{ .path = path };
+        return .{ .targets = targets, .unreadable = unreadable };
+    };
+    const changes = try diff.since(arena, io, ref) orelse return null;
+    var kept: usize = 0;
+    for (files.items) |path| {
+        const lines = try changes.of(arena, io, path) orelse continue;
+        targets[kept] = .{ .path = path, .changed = switch (lines) {
+            .all => null,
+            .some => |some| some,
+        } };
+        kept += 1;
+    }
+    return .{ .targets = targets[0..kept], .unreadable = unreadable };
+}
+
+/// Checks `targets` as `run` asks and writes what is found to `out`. Says
+/// of each file that cannot be read, and returns whether there was one.
+fn checkFiles(gpa: std.mem.Allocator, io: Io, targets: []const Target, world: *World, run: Run, found: zig_env.Found, out: *Io.Writer) !bool {
     var unreadable = false;
     var reports: report.Out = .init(out, run.format);
     // A dry run prints what would change, and no reports.
@@ -179,8 +226,8 @@ fn checkFiles(gpa: std.mem.Allocator, io: Io, files: []const []const u8, world: 
         held = try openBaseline(run_arena.allocator(), io, if (run.check) .check else .update) orelse return true;
         only.baseline = &held.?;
     }
-    for (files) |path| {
-        if (try checkFile(gpa, io, path, world, run, only, if (reporting) &reports else null, out, &mended)) {
+    for (targets) |target| {
+        if (try checkFile(gpa, io, target, world, run, only, if (reporting) &reports else null, out, &mended)) {
             checked += 1;
         } else unreadable = true;
     }
@@ -188,21 +235,25 @@ fn checkFiles(gpa: std.mem.Allocator, io: Io, files: []const []const u8, world: 
     try out.flush();
     if (run.fix) mended.say(run.dry_run);
     const closed = if (held) |*with| try closeBaseline(io, with, run, world) else true;
-    if (run.summary) summarize(checked, found, reports.tally);
+    if (run.summary) summarize(checked, run.diff, found, reports.tally);
     return unreadable or mended.failed or !closed;
 }
 
-/// Checks the file at `path`, after making `--fix`'s rewrites in it when
-/// the run has them, and writes what is found to `reports` when there
-/// is one. Returns false, having said why, if the file cannot be read.
-fn checkFile(gpa: std.mem.Allocator, io: Io, path: []const u8, world: *World, run: Run, only: check.Only, reports: ?*report.Out, out: *Io.Writer, mended: *Mended) !bool {
-    const read = try readSource(gpa, io, Io.Dir.cwd(), path) orelse return false;
+/// Checks the file `target` names, after making `--fix`'s rewrites in it
+/// when the run has them, and writes what is found to `reports` when
+/// there is one. Returns false, having said why, if the file cannot be
+/// read.
+fn checkFile(gpa: std.mem.Allocator, io: Io, target: Target, world: *World, run: Run, only_run: check.Only, reports: ?*report.Out, out: *Io.Writer, mended: *Mended) !bool {
+    const read = try readSource(gpa, io, Io.Dir.cwd(), target.path) orelse return false;
     defer gpa.free(read);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var only = only_run;
+    if (target.changed) |some| only.changed = try diff.spans(arena, read, some);
     // What is checked: the file, or with --fix what it becomes.
-    const source = if (run.fix) try mend(gpa, arena_state.allocator(), io, path, read, world, run, out, mended) else read;
-    if (reports) |to| world.reported += try check.checkSource(gpa, path, source, world, only, to);
+    const source = if (run.fix) try mend(gpa, arena, io, target.path, read, world, run, &only, out, mended) else read;
+    if (reports) |to| world.reported += try check.checkSource(gpa, target.path, source, world, only, to);
     return true;
 }
 
@@ -364,10 +415,12 @@ const Mended = struct {
 };
 
 /// Makes the rewrites `--fix` makes in the file at `path`, whose text is
-/// `source`: writes the file, or for a dry run its diff to `out`. Returns
-/// the text the file has after, `source` itself when nothing was written.
-fn mend(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, path: []const u8, source: [:0]const u8, world: *World, run: Run, out: *Io.Writer, mended: *Mended) ![:0]const u8 {
-    const fixed = check.fixSource(gpa, arena, source, world, run.only) catch |err| switch (err) {
+/// `source`, among what `only` takes: writes the file, or for a dry run
+/// its diff to `out`. Returns the text the file has after, `source`
+/// itself when nothing was written, and moves `only.changed` to go with
+/// it.
+fn mend(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, path: []const u8, source: [:0]const u8, world: *World, run: Run, only: *check.Only, out: *Io.Writer, mended: *Mended) ![:0]const u8 {
+    const fixed = check.fixSource(gpa, arena, source, world, only.*) catch |err| switch (err) {
         error.FixDidNotHold => {
             std.debug.print("zigdep: {s}: a rewrite did not hold when its result was checked, so the file is left as it was\n", .{path});
             mended.failed = true;
@@ -389,7 +442,9 @@ fn mend(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, path: []const 
     };
     mended.rewritten += fixed.rewritten;
     mended.files += 1;
-    return if (run.dry_run) source else rewritten;
+    if (run.dry_run) return source;
+    only.changed = fixed.changed;
+    return rewritten;
 }
 
 /// Writes `text` over the file at `path`, whole or not at all: to a file
@@ -449,11 +504,13 @@ fn answerAsk(arena: std.mem.Allocator, world: *World, zig: query.Zig, ask: Ask, 
     }
 }
 
-/// What `--summary` says: how much was checked, against which Zig, and what
-/// was reported. A clean run against the wrong Zig means nothing, so it
-/// says which.
-fn summarize(checked: usize, found: zig_env.Found, tally: report.Tally) void {
-    std.debug.print("zigdep: checked {d} file{s} against ", .{ checked, if (checked == 1) "" else "s" });
+/// What `--summary` says: how much was checked, and with `--diff` since
+/// what, against which Zig, and what was reported. A clean run against the
+/// wrong Zig means nothing, so it says which.
+fn summarize(checked: usize, since: ?[]const u8, found: zig_env.Found, tally: report.Tally) void {
+    std.debug.print("zigdep: checked {d} file{s} ", .{ checked, if (checked == 1) "" else "s" });
+    if (since) |ref| std.debug.print("changed since {s} ", .{ref});
+    std.debug.print("against ", .{});
     if (found.version) |version| {
         std.debug.print("Zig {s} ({s})", .{ version, found.std_dir });
     } else std.debug.print("the std in {s}", .{found.std_dir});
@@ -567,6 +624,8 @@ const Run = struct {
     format: report.Format = .text,
     summary: bool = false,
     only: check.Only = .{},
+    /// Report only what is on a line changed since this commit.
+    diff: ?[]const u8 = null,
     /// Rewrite the uses that are a rename, then check what is left.
     fix: bool = false,
     /// With `fix`: print the diff of what it would write, and write and
@@ -641,8 +700,8 @@ fn whole(run: Run) Command {
     if (run.check and run.update_baseline) return .{ .usage_error = "--check reads the baseline and --update-baseline writes it: give one" };
     if (run.raise and !run.update_baseline) return .{ .usage_error = "--raise goes with --update-baseline: it lets the baseline hold more than it did" };
     if (run.dry_run and (run.check or run.update_baseline)) return .{ .usage_error = "--dry-run writes and reports nothing, so it does not go with --check or --update-baseline" };
-    if (run.update_baseline and (run.only.prefix != null or run.only.removed_by != null))
-        return .{ .usage_error = "--update-baseline writes all a file has: it does not go with --only or --removed-by" };
+    if (run.update_baseline and (run.only.prefix != null or run.only.removed_by != null or run.diff != null))
+        return .{ .usage_error = "--update-baseline writes all a file has: it does not go with --only, --removed-by or --diff" };
     return .{ .run = run };
 }
 
@@ -707,7 +766,7 @@ fn setAsk(arena: std.mem.Allocator, ask: *Ask, which: Asked, option: Valued, val
             ask.format = std.meta.stringToEnum(query.ListFormat, value) orelse
                 return try arena.print("list's --format takes text, md or json, not '{s}'", .{value});
         },
-        .exclude, .only, .removed_by => return try arena.print("{s} is an option of a check, not of {t}", .{ option.flag(), which }),
+        .exclude, .only, .removed_by, .diff => return try arena.print("{s} is an option of a check, not of {t}", .{ option.flag(), which }),
     }
     return null;
 }
@@ -725,6 +784,7 @@ fn set(arena: std.mem.Allocator, run: *Run, excludes: *std.ArrayList([]const u8)
         .only => run.only.prefix = std.mem.trimEnd(u8, value, "."),
         .removed_by => run.only.removed_by = check.parseVersion(value) orelse
             return try arena.print("--removed-by takes a Zig version such as 0.18.0, not '{s}'", .{value}),
+        .diff => run.diff = value,
     }
     return null;
 }
@@ -737,6 +797,7 @@ const Valued = enum {
     format,
     only,
     removed_by,
+    diff,
 
     fn flag(option: Valued) []const u8 {
         return switch (option) {
@@ -746,6 +807,7 @@ const Valued = enum {
             .format => "--format",
             .only => "--only",
             .removed_by => "--removed-by",
+            .diff => "--diff",
         };
     }
 
@@ -758,6 +820,7 @@ const Valued = enum {
             .format => "--format needs text, github or json",
             .only => "--only needs a name, such as std.mem",
             .removed_by => "--removed-by needs a Zig version, such as 0.18.0",
+            .diff => "--diff needs a commit: HEAD, origin/main, a hash",
         };
     }
 };
@@ -805,12 +868,37 @@ fn runIn(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, args: []const []const u8) 
 
 /// Runs the zigdep the build made, with `args` and no more, in `dir`.
 fn runAsGiven(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, args: []const []const u8) !Ran {
+    return runWith(gpa, io, dir, args, null);
+}
+
+/// Runs the zigdep the build made, with `args` and no more, in `dir`, in
+/// `environment` or this one.
+fn runWith(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, args: []const []const u8, environment: ?*const std.process.Environ.Map) !Ran {
     const exe = try Io.Dir.cwd().realPathFileAlloc(io, test_options.zigdep_exe, gpa);
     defer gpa.free(exe);
     const argv = try std.mem.concat(gpa, []const u8, &.{ &.{exe}, args });
     defer gpa.free(argv);
-    const result = try std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .dir = dir } });
+    const result = try std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .dir = dir }, .environ_map = environment });
     return .{ .term = result.term, .stdout = result.stdout, .stderr = result.stderr };
+}
+
+/// Runs git in `dir` for a test, with what a commit needs set whatever
+/// this machine's settings are.
+fn gitIn(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, args: []const []const u8) !void {
+    const settings = [_][]const u8{ "git", "-c", "user.name=zigdep", "-c", "user.email=zigdep@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false" };
+    const argv = try std.mem.concat(gpa, []const u8, &.{ &settings, args });
+    defer gpa.free(argv);
+    const result = try std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .dir = dir } });
+    defer gpa.free(result.stdout);
+    defer gpa.free(result.stderr);
+    if (result.term != .exited or result.term.exited != 0) std.debug.print("git {s}: {s}\n", .{ args[0], result.stderr });
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, result.term);
+}
+
+/// A git repository in `dir` with what is there committed.
+fn commitAll(gpa: std.mem.Allocator, io: Io, dir: Io.Dir) !void {
+    try gitIn(gpa, io, dir, &.{ "add", "-A" });
+    try gitIn(gpa, io, dir, &.{ "commit", "-q", "--no-verify", "-m", "zigdep test" });
 }
 
 test "a clean tree prints nothing and exits 0" {
@@ -1217,6 +1305,161 @@ test "a baseline: --update-baseline writes it, --check passes over what it holds
     try std.testing.expectEqualStrings("zigdep: deprecated.baseline:2: not a line of a baseline, which is a file, a name and a count with tabs between: zigdep --update-baseline writes it anew\n", bad.stderr);
 }
 
+/// For the --diff tests: a file with a use on lines 3, 5 and 6, the one
+/// on 5 allowed, and `last` in place of line 6's last argument.
+fn diffSource(comptime last: []const u8, comptime allowed: bool) []const u8 {
+    return "const std = @import(\"std\");\n" ++
+        "pub fn f(text: []const u8) ?usize {\n" ++
+        "    const a = std.mem.indexOfScalar(u8, text, ' ') orelse return null;\n" ++
+        (if (allowed) "    // zigdep: allow deprecated kept for 0.16\n" else "") ++
+        "    _ = std.mem.indexOf(u8, text, \"x\");\n" ++
+        "    return std.mem.indexOf(u8, text[a..], " ++ last ++ ");\n" ++
+        "}\n";
+}
+
+test "--diff: what is on a line changed since a commit, all of a file git does not track, and the allow comments the change left" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = diffSource("\"b\"", true) });
+    try gitIn(gpa, io, tmp.dir, &.{ "init", "-q", "." });
+    try commitAll(gpa, io, tmp.dir);
+
+    // Nothing changed: nothing reported, whatever is there.
+    const clean = try runIn(gpa, io, tmp.dir, &.{ "--diff", "HEAD", "." });
+    defer clean.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, clean.term);
+    try std.testing.expectEqualStrings("", clean.stdout);
+    try std.testing.expectEqualStrings("", clean.stderr);
+
+    // One line changed, and a file git does not track.
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = diffSource("\"c\"", true) });
+    try tmp.dir.writeFile(io, .{ .sub_path = "new.zig", .data = "const std = @import(\"std\");\npub const x = std.mem.lastIndexOf;\npub const y = std.mem.indexOf;\n" });
+    const found = try zig_env.find(gpa, arena, io, .{ .zig_exe = test_options.zig_exe });
+    const one = try runIn(gpa, io, tmp.dir, &.{ "--diff", "HEAD", "--summary", "." });
+    defer one.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, one.term);
+    try std.testing.expectEqualStrings(
+        \\a.zig:6:20: deprecated: std.mem.indexOf, use std.mem.find
+        \\new.zig:2:23: deprecated: std.mem.lastIndexOf, use std.mem.findLast
+        \\new.zig:3:23: deprecated: std.mem.indexOf, use std.mem.find
+        \\
+    , one.stdout);
+    try std.testing.expectEqualStrings(try arena.print("zigdep: checked 2 files changed since HEAD against Zig {s} ({s}), 3 findings (deprecated 3)\n", .{ found.version.?, found.std_dir }), one.stderr);
+    try tmp.dir.deleteFile(io, "new.zig");
+
+    // The allow comment deleted: the use it excused is reported, as the
+    // change brought it out.
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = diffSource("\"b\"", false) });
+    const unallowed = try runIn(gpa, io, tmp.dir, &.{ "--diff", "HEAD", "." });
+    defer unallowed.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, unallowed.term);
+    try std.testing.expectEqualStrings("a.zig:4:17: deprecated: std.mem.indexOf, use std.mem.find\n", unallowed.stdout);
+
+    // Left over a use the change fixed: the allow comment is reported.
+    const fixed_source = try std.mem.replaceOwned(u8, arena, diffSource("\"b\"", true), "_ = std.mem.indexOf(", "_ = std.mem.find(");
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = fixed_source });
+    const left = try runIn(gpa, io, tmp.dir, &.{ "--diff", "HEAD", "." });
+    defer left.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, left.term);
+    try std.testing.expectEqualStrings(
+        \\a.zig:4:5: allow: suppresses nothing: no deprecated finding on the line below it
+        \\    hint: delete it, or move it directly above the line it excuses
+        \\
+    , left.stdout);
+
+    // A commit git does not know.
+    const nope = try runIn(gpa, io, tmp.dir, &.{ "--diff", "nope", "." });
+    defer nope.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, nope.term);
+    try std.testing.expectEqualStrings("", nope.stdout);
+    try std.testing.expectEqualStrings("zigdep: --diff nope: not a commit git knows here\n", nope.stderr);
+}
+
+test "--diff outside a git work tree exits 2 and says so" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "fn f() void {}\n" });
+    // The test's directory is in zigdep's own work tree: git is not to
+    // look above it.
+    var environment = try std.testing.environ.createMap(gpa);
+    defer environment.deinit();
+    try environment.put("GIT_CEILING_DIRECTORIES", try Io.Dir.cwd().realPathFileAlloc(io, ".zig-cache/tmp", arena));
+    const outside = try runWith(gpa, io, tmp.dir, &.{ "--diff", "HEAD", "a.zig", "--zig-exe", test_options.zig_exe }, &environment);
+    defer outside.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, outside.term);
+    try std.testing.expectEqualStrings("", outside.stdout);
+    try std.testing.expectEqualStrings("zigdep: --diff: the current directory is not in a git work tree\n", outside.stderr);
+}
+
+test "--diff with --check: the baseline has the file whole, then the lines; with --fix: only what is on a changed line is rewritten" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = diffSource("\"b\"", true) });
+    try gitIn(gpa, io, tmp.dir, &.{ "init", "-q", "." });
+    try commitAll(gpa, io, tmp.dir);
+    const wrote = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", "a.zig" });
+    defer wrote.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, wrote.term);
+
+    // A line holding a use edited, the count the same: the baseline holds it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = diffSource("\"c\"", true) });
+    const held = try runIn(gpa, io, tmp.dir, &.{ "--check", "--diff", "HEAD", "a.zig" });
+    defer held.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, held.term);
+    try std.testing.expectEqualStrings("", held.stdout);
+    try std.testing.expectEqualStrings("", held.stderr);
+
+    // One use more: of the two the baseline cannot tell apart, the one on
+    // the line changed.
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = comptime diffSource("\"b\"", true) ++ "pub const y = std.mem.indexOf;\n" });
+    const more = try runIn(gpa, io, tmp.dir, &.{ "--check", "--diff", "HEAD", "a.zig" });
+    defer more.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, more.term);
+    try std.testing.expectEqualStrings("a.zig:8:23: deprecated: std.mem.indexOf, use std.mem.find\n", more.stdout);
+    try std.testing.expectEqualStrings("zigdep: a.zig: 2 uses of std.mem.indexOf, and deprecated.baseline holds 1\n", more.stderr);
+
+    // --fix rewrites the use on line 3, which changed, and not the one on
+    // line 6, which did not.
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = try std.mem.replaceOwned(u8, arena, diffSource("\"b\"", true), "' ')", "0x20)") });
+    const fixed = try runIn(gpa, io, tmp.dir, &.{ "--fix", "--diff", "HEAD", "a.zig" });
+    defer fixed.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, fixed.term);
+    try std.testing.expectEqualStrings("", fixed.stdout);
+    try std.testing.expectEqualStrings("zigdep: rewrote 1 use in 1 file\n", fixed.stderr);
+    const written = try tmp.dir.readFileAlloc(io, "a.zig", gpa, .limited(1 << 16));
+    defer gpa.free(written);
+    try std.testing.expect(std.mem.find(u8, written, "std.mem.findScalar(u8, text, 0x20)") != null);
+    try std.testing.expect(std.mem.find(u8, written, "return std.mem.indexOf(u8, text[a..], \"b\")") != null);
+}
+
+test "parseArgs: --diff" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try std.testing.expectEqualStrings("origin/main", (try parseArgs(arena, &.{ "--diff", "origin/main", "src" })).run.diff.?);
+    try std.testing.expectEqualStrings("HEAD", (try parseArgs(arena, &.{ "src", "--diff=HEAD", "--fix", "--check" })).run.diff.?);
+    try std.testing.expectEqual(null, (try parseArgs(arena, &.{"src"})).run.diff);
+    try std.testing.expectEqualStrings("--diff needs a commit: HEAD, origin/main, a hash", (try parseArgs(arena, &.{ "src", "--diff" })).usage_error);
+    try std.testing.expectEqualStrings("--update-baseline writes all a file has: it does not go with --only, --removed-by or --diff", (try parseArgs(arena, &.{ "--update-baseline", "--diff", "HEAD", "src" })).usage_error);
+    try std.testing.expectEqualStrings("--diff is an option of a check, not of list", (try parseArgs(arena, &.{ "list", "--diff", "HEAD" })).usage_error);
+}
+
 test "parseArgs: --check and --update-baseline" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
@@ -1227,7 +1470,7 @@ test "parseArgs: --check and --update-baseline" {
     try std.testing.expect((try parseArgs(arena, &.{ "src", "--check", "--fix", "--only", "std.mem" })).run.check);
     try std.testing.expectEqualStrings("--check reads the baseline and --update-baseline writes it: give one", (try parseArgs(arena, &.{ "--check", "--update-baseline", "src" })).usage_error);
     try std.testing.expectEqualStrings("--dry-run writes and reports nothing, so it does not go with --check or --update-baseline", (try parseArgs(arena, &.{ "--fix", "--dry-run", "--check", "src" })).usage_error);
-    try std.testing.expectEqualStrings("--update-baseline writes all a file has: it does not go with --only or --removed-by", (try parseArgs(arena, &.{ "--update-baseline", "--only", "std.mem", "src" })).usage_error);
+    try std.testing.expectEqualStrings("--update-baseline writes all a file has: it does not go with --only, --removed-by or --diff", (try parseArgs(arena, &.{ "--update-baseline", "--only", "std.mem", "src" })).usage_error);
     try std.testing.expect((try parseArgs(arena, &.{ "--update-baseline", "--raise", "src" })).run.raise);
     try std.testing.expectEqualStrings("--raise goes with --update-baseline: it lets the baseline hold more than it did", (try parseArgs(arena, &.{ "--check", "--raise", "src" })).usage_error);
 }
@@ -1391,6 +1634,7 @@ test {
     _ = @import("catalog.zig");
     _ = @import("check.zig");
     _ = @import("deprecated.zig");
+    _ = @import("diff.zig");
     _ = @import("children.zig");
     _ = @import("docs.zig");
     _ = @import("fix.zig");

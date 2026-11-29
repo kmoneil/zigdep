@@ -52,10 +52,12 @@ Not yet: names that are gone.
 
 ```
 zigdep [--exclude <path>]... [--format <format>] [--summary]
-       [--only <name>] [--removed-by <version>] [--fix [--dry-run]]
+       [--only <name>] [--removed-by <version>] [--diff <ref>]
+       [--fix [--dry-run]] [--check | --update-baseline [--raise]]
        [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
 zigdep list [--format text|md|json] [<name>]
 zigdep explain <name>...
+zigdep skill [<topic>... | --all | --install <dir>]
 zigdep --version | --help
 ```
 
@@ -157,6 +159,33 @@ file: its diff is the debt going down. A file that does not
 parse and an allow comment that suppresses nothing are reported whatever it
 holds.
 
+The other way in is to look only at what a change touched. `zigdep --diff
+<ref> <paths>` reports only what is on a line changed since a commit, as
+`git diff <ref>` shows it, uncommitted edits included: `--diff HEAD` for an
+edit not yet committed, `--diff origin/main` for a branch. A file git does
+not track, and does not ignore, has every line changed; a file git sees
+moved has only the lines it changed. It narrows as `--only` does: what is
+not on a changed line is not reported, does not count toward the exit
+status, and is not rewritten by `--fix`.
+
+```console
+$ zigdep --diff HEAD build.zig src
+src/text.zig:40:22: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+```
+
+An allow comment that suppresses nothing is reported when its line, or the
+line it excuses, changed, and one the change deleted brings out the use it
+excused, which is reported. A changed file that does not parse is reported
+whatever line its error is on. With `--check`, the baseline has the file
+whole first, then the lines: a use moved onto a changed line is still held,
+and where a name has one use too many, only its uses on changed lines are
+shown. Outside a git work tree, or with a ref git does not know, it exits
+2 and says which.
+
+`git diff origin/main` holds what `main` changed since the branch left it,
+as well as the branch's own changes. For the branch's alone, name the
+commit it left from: `--diff $(git merge-base origin/main HEAD)`.
+
 A use that has to stay says why, on the line above it:
 
 ```zig
@@ -170,8 +199,8 @@ reason, it names no rule, or it sits at the end of a line of code) is
 reported itself, as `allow`.
 
 **Exit status:** 0 if nothing was reported, 1 if a finding or parse error
-was, 2 on a usage error or a path that could not be read or holds no `.zig`
-file to check.
+was, 2 on a usage error, a path that could not be read or holds no `.zig`
+file to check, or with `--diff` when git cannot say what changed.
 
 ## For AI agents
 
