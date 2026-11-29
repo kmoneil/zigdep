@@ -116,8 +116,14 @@ pub const Replacement = struct {
     resolved: Resolved,
     /// The text is the path of the very declaration the marked name is an
     /// alias of, or of a name for the very container it is a name for:
-    /// writing it in the name's place changes nothing but the name.
+    /// writing it in the name's place changes nothing but the name. So is
+    /// the path of the function a marked function passes its parameters
+    /// on to, all of them and in their order.
     renames: bool = false,
+    /// For a function that passes its parameters on to a method of its
+    /// first, `return gpa.print(fmt, args);`: the method's name. A call of
+    /// it is a call of that method on its first argument.
+    method: ?[]const u8 = null,
 };
 
 /// The replacement `written` in the doc comment of `id`, as a user would
@@ -159,8 +165,31 @@ pub fn replacementFor(arena: Allocator, index: *Index, reach: *const Reach, id: 
     if (try renamedTo(arena, index, id)) |target| {
         if (try reach.pathOf(arena, index, target)) |path| return .{ .text = path, .resolved = .whole, .renames = true };
     }
-    const written = marker.replacement orelse return null;
-    return try replacement(arena, index, reach, id, written);
+    const forward = try forwarded(arena, index, id);
+    if (forward) |to| switch (to) {
+        .function => |target| if (try reach.pathOf(arena, index, target)) |path| return .{ .text = path, .resolved = .whole, .renames = true },
+        .method => {},
+    };
+    var named = try replacement(arena, index, reach, id, marker.replacement orelse return null);
+    if (forward) |to| switch (to) {
+        .method => |name| named.method = name,
+        .function => {},
+    };
+    return named;
+}
+
+/// What the function `id` passes its parameters on to, when that is a
+/// name to write in its place: pub, and not marked itself.
+fn forwarded(arena: Allocator, index: *Index, id: DeclId) Index.Error!?Index.Forward {
+    const forward = try index.forwardsTo(id) orelse return null;
+    switch (forward) {
+        .method => return forward,
+        .function => |called| {
+            const target = try publicName(index, called) orelse return null;
+            if (try marked(arena, index, target)) return null;
+            return .{ .function = target };
+        },
+    }
 }
 
 /// For an alias, the declaration it is a name for: past any alias that
@@ -220,6 +249,9 @@ pub const Entry = struct {
     /// For an alias whose doc comment names something other than what it
     /// is an alias of: what the comment names.
     doc_says: ?[]const u8,
+    /// For a function that only passes its parameters on: `forwards`, or
+    /// `forwards to .print` when it is to a method of its first.
+    forwards: ?[]const u8 = null,
     /// Where it is declared. The line is 0 for a file in no directory,
     /// whose lines are not every host's.
     file: []const u8,
@@ -234,19 +266,7 @@ pub fn entries(arena: Allocator, index: *Index, reach: *const Reach) Index.Error
         for (index.container(at).order) |id| {
             if (!index.decl(id).is_pub) continue;
             const marker = try markerOf(arena, index, id) orelse continue;
-            const instead = if (marker.class == .deprecated) try replacementFor(arena, index, reach, id, marker) else null;
-            const by_doc = if (marker.class == .deprecated and marker.replacement != null) try replacement(arena, index, reach, id, marker.replacement.?) else null;
-            try all.append(arena, .{
-                .path = (try reach.pathOf(arena, index, id)).?,
-                .marker = marker,
-                .replacement = instead,
-                .alias = try index.aliasOf(id) != null,
-                .doc_says = if (by_doc) |doc| (if (!std.mem.eql(u8, doc.text, instead.?.text)) doc.text else null) else null,
-                .file = index.fileOf(id).path,
-                // The `builtin` module's lines are the host's: its list of
-                // CPU features is as long as the CPU has features.
-                .line = if (index.isGiven(id)) 0 else index.line(id),
-            });
+            try all.append(arena, try entryOf(arena, index, reach, id, marker));
         }
     }
     std.mem.sort(Entry, all.items, {}, struct {
@@ -257,6 +277,38 @@ pub fn entries(arena: Allocator, index: *Index, reach: *const Reach) Index.Error
     return all.items;
 }
 
+/// The entry for `id`, marked as `marker` says.
+fn entryOf(arena: Allocator, index: *Index, reach: *const Reach, id: DeclId, marker: Marker) Index.Error!Entry {
+    var entry: Entry = .{
+        .path = (try reach.pathOf(arena, index, id)).?,
+        .marker = marker,
+        .replacement = null,
+        .alias = try index.aliasOf(id) != null,
+        .doc_says = null,
+        .file = index.fileOf(id).path,
+        // The `builtin` module's lines are the host's: its list of CPU
+        // features is as long as the CPU has features.
+        .line = if (index.isGiven(id)) 0 else index.line(id),
+    };
+    if (marker.class != .deprecated) return entry;
+    entry.replacement = try replacementFor(arena, index, reach, id, marker);
+    entry.forwards = try forwardNote(arena, index, id, entry.replacement);
+    const written = marker.replacement orelse return entry;
+    const by_doc = try replacement(arena, index, reach, id, written);
+    if (!std.mem.eql(u8, by_doc.text, entry.replacement.?.text)) entry.doc_says = by_doc.text;
+    return entry;
+}
+
+/// What the golden list says of a deprecated function that only passes
+/// its parameters on, and so is rewritten by `--fix`.
+fn forwardNote(arena: Allocator, index: *Index, id: DeclId, instead: ?Replacement) Index.Error!?[]const u8 {
+    const forward = try forwarded(arena, index, id) orelse return null;
+    switch (forward) {
+        .function => return if (instead != null and instead.?.renames) "forwards" else null,
+        .method => |name| return try arena.print("forwards to .{s}", .{name}),
+    }
+}
+
 /// One line of the golden list: the path, how the marker is read, what
 /// replaces it and how much of that resolved, when it goes, whether it is
 /// an alias, and where it is declared. A `-` for what is not there.
@@ -264,7 +316,7 @@ pub fn writeEntry(w: *Io.Writer, entry: Entry) Io.Writer.Error!void {
     try w.print("{s}\t{t}\t", .{ entry.path, entry.marker.class });
     if (entry.replacement) |r| try w.print("{s}\t{t}\t", .{ r.text, r.resolved }) else try w.writeAll("-\t-\t");
     if (entry.marker.removal) |r| try w.print("{t} {s}\t", .{ r.when, r.version }) else try w.writeAll("-\t");
-    try w.writeAll(if (entry.alias) "alias" else "-");
+    try w.writeAll(if (entry.alias) "alias" else if (entry.forwards) |forwards| forwards else "-");
     if (entry.doc_says) |doc| try w.print(", its doc says {s}", .{doc});
     try w.print("\t{s}", .{entry.file});
     if (entry.line > 0) try w.print(":{d}", .{entry.line});

@@ -11,103 +11,200 @@ const Writer = std.Io.Writer;
 
 const Fix = @import("report.zig").Finding.Fix;
 
-/// `source` with `fixes` made. They are in source order, and one that
-/// starts before the one before it ends is not made. Allocated with
-/// `arena`.
-pub fn apply(arena: Allocator, source: []const u8, fixes: []const Fix) Allocator.Error![:0]u8 {
+/// `source` with `fixes` made, and how many were. They are made in the
+/// order they start in, and one that starts before the one before it
+/// ends is not made: it is inside what that one rewrote, and is there to
+/// make again in what comes of it. Allocated with `arena`.
+pub fn apply(arena: Allocator, source: []const u8, fixes: []const Fix) Allocator.Error!struct { [:0]u8, usize } {
+    const ordered = try arena.dupe(Fix, fixes);
+    std.mem.sort(Fix, ordered, {}, struct {
+        fn before(_: void, a: Fix, b: Fix) bool {
+            return a.start < b.start;
+        }
+    }.before);
     var out: std.ArrayList(u8) = .empty;
     var at: usize = 0;
-    for (fixes) |fix| {
+    var made: usize = 0;
+    for (ordered) |fix| {
         if (fix.start < at) continue;
         try out.appendSlice(arena, source[at..fix.start]);
         try out.appendSlice(arena, fix.text);
         at = fix.end;
+        made += 1;
     }
     try out.appendSlice(arena, source[at..]);
-    return out.toOwnedSliceSentinel(arena, 0);
+    return .{ try out.toOwnedSliceSentinel(arena, 0), made };
 }
 
-/// Lines of the old text that `fixes` change, and the lines of the new
-/// text they become: a rewrite that takes in a line break joins lines.
-const Region = struct {
-    /// From 0, both ends in.
-    old_first: usize,
-    old_last: usize,
-    new_first: usize,
-    /// How many line breaks its fixes take out.
-    joined: usize,
-
-    fn newCount(region: Region) usize {
-        return region.old_last - region.old_first + 1 - region.joined;
-    }
-};
+/// What becomes of a line from one text to the other.
+const Op = enum { keep, delete, insert };
 
 const context = 3;
 
-/// Writes the unified diff from `old` to `new`, which is `old` with
-/// `fixes` made as `apply` makes them, naming the file `path`.
-pub fn writeDiff(arena: Allocator, w: *Writer, path: []const u8, old: []const u8, new: []const u8, fixes: []const Fix) (Allocator.Error || Writer.Error)!void {
-    const regions = try regionsOf(arena, old, fixes);
-    if (regions.len == 0) return;
+/// Writes the unified diff from `old` to `new`, naming the file `path`.
+/// Nothing when they are the same.
+pub fn writeDiff(arena: Allocator, w: *Writer, path: []const u8, old: []const u8, new: []const u8) (Allocator.Error || Writer.Error)!void {
     const old_lines = try linesOf(arena, old);
     const new_lines = try linesOf(arena, new);
-    try w.print("--- a/{s}\n+++ b/{s}\n", .{ path, path });
+    const ops = try script(arena, old_lines, new_lines);
+    var header = false;
 
-    var first: usize = 0;
-    while (first < regions.len) {
-        // A hunk takes in the regions whose context would touch.
-        var last = first;
-        while (last + 1 < regions.len and regions[last + 1].old_first <= regions[last].old_last + 2 * context) last += 1;
-        try writeHunk(w, old_lines, new_lines, regions[first .. last + 1]);
-        first = last + 1;
-    }
-}
-
-fn writeHunk(w: *Writer, old_lines: []const []const u8, new_lines: []const []const u8, regions: []const Region) Writer.Error!void {
-    const head = regions[0];
-    const tail = regions[regions.len - 1];
-    const before = @min(context, head.old_first);
-    const old_start = head.old_first - before;
-    const old_end = @min(old_lines.len, tail.old_last + 1 + context);
-    const new_start = head.new_first - before;
-    const new_end = tail.new_first + tail.newCount() + (old_end - (tail.old_last + 1));
-    try w.print("@@ -{d},{d} +{d},{d} @@\n", .{ old_start + 1, old_end - old_start, new_start + 1, new_end - new_start });
-
-    var at = old_start;
-    for (regions) |region| {
-        for (old_lines[at..region.old_first]) |line| try w.print(" {s}\n", .{line});
-        for (old_lines[region.old_first .. region.old_last + 1]) |line| try w.print("-{s}\n", .{line});
-        for (new_lines[region.new_first..][0..region.newCount()]) |line| try w.print("+{s}\n", .{line});
-        at = region.old_last + 1;
-    }
-    for (old_lines[at..old_end]) |line| try w.print(" {s}\n", .{line});
-}
-
-/// The regions `fixes` change in `old`, in order, the fixes on lines that
-/// touch taken together.
-fn regionsOf(arena: Allocator, old: []const u8, fixes: []const Fix) Allocator.Error![]Region {
-    var regions: std.ArrayList(Region) = .empty;
-    var at: usize = 0;
-    var line: usize = 0;
-    // How many line breaks the fixes so far took out.
-    var joined: usize = 0;
-    for (fixes) |fix| {
-        if (fix.start < at) continue;
-        line += std.mem.countScalar(u8, old[at..fix.start], '\n');
-        const breaks = std.mem.countScalar(u8, old[fix.start..fix.end], '\n');
-        const first = line;
-        line += breaks;
-        at = fix.end;
-        if (regions.items.len > 0 and first <= regions.items[regions.items.len - 1].old_last) {
-            const region = &regions.items[regions.items.len - 1];
-            region.old_last = line;
-            region.joined += breaks;
-        } else {
-            try regions.append(arena, .{ .old_first = first, .old_last = line, .new_first = first - joined, .joined = breaks });
+    var i: usize = 0;
+    var old_at: usize = 0;
+    var new_at: usize = 0;
+    while (i < ops.len) {
+        if (ops[i] == .keep) {
+            i += 1;
+            old_at += 1;
+            new_at += 1;
+            continue;
         }
-        joined += breaks;
+        // A hunk: from three lines before this change through every
+        // change that fewer than seven kept lines part from the last.
+        var end = i;
+        var kept: usize = 0;
+        for (ops[i..], i..) |op, at| {
+            if (op != .keep) {
+                end = at + 1;
+                kept = 0;
+            } else {
+                kept += 1;
+                if (kept > 2 * context) break;
+            }
+        }
+        const before = @min(context, i);
+        const after = @min(context, ops.len - end);
+        if (!header) try w.print("--- a/{s}\n+++ b/{s}\n", .{ path, path });
+        header = true;
+        try writeHunk(w, ops[i - before .. end + after], old_lines[old_at - before ..], new_lines[new_at - before ..], old_at - before, new_at - before);
+        for (ops[i..end]) |op| {
+            if (op != .insert) old_at += 1;
+            if (op != .delete) new_at += 1;
+        }
+        i = end;
     }
-    return regions.items;
+}
+
+/// One hunk: `ops` over the lines of each text from where it starts.
+fn writeHunk(w: *Writer, ops: []const Op, old_lines: []const []const u8, new_lines: []const []const u8, old_start: usize, new_start: usize) Writer.Error!void {
+    var old_count: usize = 0;
+    var new_count: usize = 0;
+    for (ops) |op| {
+        if (op != .insert) old_count += 1;
+        if (op != .delete) new_count += 1;
+    }
+    try w.print("@@ -{d},{d} +{d},{d} @@\n", .{ old_start + 1, old_count, new_start + 1, new_count });
+    var old_at: usize = 0;
+    var new_at: usize = 0;
+    for (ops) |op| switch (op) {
+        .keep => {
+            try w.print(" {s}\n", .{old_lines[old_at]});
+            old_at += 1;
+            new_at += 1;
+        },
+        .delete => {
+            try w.print("-{s}\n", .{old_lines[old_at]});
+            old_at += 1;
+        },
+        .insert => {
+            try w.print("+{s}\n", .{new_lines[new_at]});
+            new_at += 1;
+        },
+    };
+}
+
+/// The shortest run of keeps, deletes and inserts that makes `a` into
+/// `b`, by Myers' algorithm: the work grows with how much differs, which
+/// here is a few lines of a file. Deletes come before the inserts that
+/// replace them.
+fn script(arena: Allocator, a: []const []const u8, b: []const []const u8) Allocator.Error![]Op {
+    const trace = try rounds(arena, a, b);
+    // Back from the end, an edit at a time.
+    var ops: std.ArrayList(Op) = .empty;
+    var x = a.len;
+    var y = b.len;
+    var d = trace.len - 1;
+    while (d > 0) : (d -= 1) {
+        const edits: isize = @intCast(d);
+        const k = @as(isize, @intCast(x)) - @as(isize, @intCast(y));
+        // The round before kept its diagonals from `-(d - 1)` on.
+        const before = trace[d - 1];
+        const down = fromAbove(before, edits - 1, k, edits);
+        const from_k = if (down) k + 1 else k - 1;
+        const from_x = before[@intCast(from_k + edits - 1)];
+        const from_y: usize = @intCast(@as(isize, @intCast(from_x)) - from_k);
+        while (x > from_x + @intFromBool(!down) and y > from_y + @intFromBool(down)) {
+            try ops.append(arena, .keep);
+            x -= 1;
+            y -= 1;
+        }
+        try ops.append(arena, if (down) .insert else .delete);
+        x = from_x;
+        y = from_y;
+    }
+    for (0..x) |_| try ops.append(arena, .keep);
+    std.mem.reverse(Op, ops.items);
+    settle(ops.items);
+    return ops.items;
+}
+
+/// For each number of edits up to the fewest that make `a` into `b`: how
+/// far along `a` a path with that many gets on each diagonal it reaches,
+/// from diagonal `-edits` on. A diagonal is a line of `x - y`: going
+/// down it keeps a line of both.
+fn rounds(arena: Allocator, a: []const []const u8, b: []const []const u8) Allocator.Error![]const []const usize {
+    const max = a.len + b.len;
+    const middle: isize = @intCast(max);
+    const furthest = try arena.alloc(usize, 2 * max + 2);
+    @memset(furthest, 0);
+    var trace: std.ArrayList([]const usize) = .empty;
+    for (0..max + 1) |round| {
+        const edits: isize = @intCast(round);
+        var done = false;
+        var k = -edits;
+        while (k <= edits and !done) : (k += 2) {
+            const down = fromAbove(furthest, middle, k, edits);
+            var x = if (down) furthest[@intCast(k + 1 + middle)] else furthest[@intCast(k - 1 + middle)] + 1;
+            var y: usize = @intCast(@as(isize, @intCast(x)) - k);
+            while (x < a.len and y < b.len and std.mem.eql(u8, a[x], b[y])) {
+                x += 1;
+                y += 1;
+            }
+            furthest[@intCast(k + middle)] = x;
+            done = x >= a.len and y >= b.len;
+        }
+        try trace.append(arena, try arena.dupe(usize, furthest[max - round .. max + round + 1]));
+        if (done) break;
+    }
+    return trace.items;
+}
+
+/// Whether the furthest path on diagonal `k` after `edits` edits comes
+/// down from the diagonal above, an insert, rather than across from the
+/// one below, a delete. `row[k + offset]` is how far diagonal `k` got
+/// the round before.
+fn fromAbove(row: []const usize, offset: isize, k: isize, edits: isize) bool {
+    if (k == -edits) return true;
+    if (k == edits) return false;
+    return row[@intCast(k - 1 + offset)] < row[@intCast(k + 1 + offset)];
+}
+
+/// Puts the deletes of each run of changes before its inserts, as a
+/// unified diff is read.
+fn settle(ops: []Op) void {
+    var start: usize = 0;
+    while (start < ops.len) {
+        if (ops[start] == .keep) {
+            start += 1;
+            continue;
+        }
+        var end = start;
+        var deletes: usize = 0;
+        while (end < ops.len and ops[end] != .keep) : (end += 1) deletes += @intFromBool(ops[end] == .delete);
+        @memset(ops[start..][0..deletes], .delete);
+        @memset(ops[start + deletes .. end], .insert);
+        start = end;
+    }
 }
 
 /// The lines of `text`, without their line breaks: a last line with no
@@ -131,10 +228,11 @@ fn expectDiff(old: []const u8, fixes: []const Fix, expected_new: []const u8, exp
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const new = try apply(arena, old, fixes);
+    const new, const made = try apply(arena, old, fixes);
+    try std.testing.expectEqual(fixes.len, made);
     try std.testing.expectEqualStrings(expected_new, new);
     var out: Writer.Allocating = .init(arena);
-    try writeDiff(arena, &out.writer, "src/a.zig", old, new, fixes);
+    try writeDiff(arena, &out.writer, "src/a.zig", old, new);
     try std.testing.expectEqualStrings(expected_diff, out.written());
 }
 
@@ -176,9 +274,9 @@ test "writeDiff: two on a line are one change, near ones share a hunk, far ones 
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const fixes = [_]Fix{ first, second, third, fourth };
-    const new = try apply(arena, old, &fixes);
+    const new, _ = try apply(arena, old, &fixes);
     var out: Writer.Allocating = .init(arena);
-    try writeDiff(arena, &out.writer, "a.zig", old, new, &fixes);
+    try writeDiff(arena, &out.writer, "a.zig", old, new);
     try std.testing.expectEqualStrings(
         \\--- a/a.zig
         \\+++ b/a.zig
@@ -230,9 +328,43 @@ test "apply: a fix that starts inside the one before it is not made, and none is
     const old = "std.fs.path.join";
     const outer: Fix = .{ .start = 3, .end = 11, .text = ".Io.Dir.path" };
     const inner: Fix = .{ .start = 7, .end = 11, .text = "nothing" };
-    try std.testing.expectEqualStrings("std.Io.Dir.path.join", try apply(arena, old, &.{ outer, inner }));
-    try std.testing.expectEqualStrings(old, try apply(arena, old, &.{}));
+    // Whatever order they are given in.
+    const nested, const made = try apply(arena, old, &.{ inner, outer });
+    try std.testing.expectEqualStrings("std.Io.Dir.path.join", nested);
+    try std.testing.expectEqual(1, made);
+    const same, const none = try apply(arena, old, &.{});
+    try std.testing.expectEqualStrings(old, same);
+    try std.testing.expectEqual(0, none);
     var out: Writer.Allocating = .init(arena);
-    try writeDiff(arena, &out.writer, "a.zig", old, old, &.{});
+    try writeDiff(arena, &out.writer, "a.zig", old, old);
     try std.testing.expectEqualStrings("", out.written());
+}
+
+test "writeDiff: lines added, lines taken out, and a file with nothing in common" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: Writer.Allocating = .init(arena);
+    try writeDiff(arena, &out.writer, "a", "1\n2\n3\n4\n5\n6\n7\n8\n", "1\n2\nnew\n3\n4\n5\n6\n8\n");
+    try std.testing.expectEqualStrings(
+        \\--- a/a
+        \\+++ b/a
+        \\@@ -1,8 +1,8 @@
+        \\ 1
+        \\ 2
+        \\+new
+        \\ 3
+        \\ 4
+        \\ 5
+        \\ 6
+        \\-7
+        \\ 8
+        \\
+    , out.written());
+    out.clearRetainingCapacity();
+    try writeDiff(arena, &out.writer, "a", "x\ny\n", "p\nq\nr\n");
+    try std.testing.expectEqualStrings("--- a/a\n+++ b/a\n@@ -1,2 +1,3 @@\n-x\n-y\n+p\n+q\n+r\n", out.written());
+    out.clearRetainingCapacity();
+    try writeDiff(arena, &out.writer, "a", "", "p\n");
+    try std.testing.expectEqualStrings("--- a/a\n+++ b/a\n@@ -1,0 +1,1 @@\n+p\n", out.written());
 }

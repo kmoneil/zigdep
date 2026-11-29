@@ -221,7 +221,7 @@ test "every example in the guide: the code shown gives the output shown, and cod
             shown = true;
         } else if (std.mem.eql(u8, command, "$ zigdep --fix --dry-run a.zig")) {
             const fixed = try check.fixSource(gpa, arena, code.?, &world, .{});
-            try fix.writeDiff(arena, &out.writer, "a.zig", code.?, fixed.source.?, fixed.fixes);
+            try fix.writeDiff(arena, &out.writer, "a.zig", code.?, fixed.source.?);
             try std.testing.expectEqualStrings(printed, out.written());
             shown = true;
         } else if (std.mem.cutPrefix(u8, command, "$ zigdep list ")) |name| {

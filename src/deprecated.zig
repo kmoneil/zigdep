@@ -308,8 +308,16 @@ const Walker = struct {
     /// As much of the path `node` is as resolves: `std.mem.indexOf` of
     /// `std.mem.indexOf(u8, a, b).?`, or of `std.mem.indexOf.nonsense`.
     fn resolved(w: *Walker, node: Node.Index) Index.Error!?Path {
+        var site: Node.Index = undefined;
+        return w.resolvedAt(node, &site);
+    }
+
+    /// `resolved`, and into `site` the part of `node` that is the path: a
+    /// call when the path is of what it calls.
+    fn resolvedAt(w: *Walker, node: Node.Index, site: *Node.Index) Index.Error!?Path {
         var at = node;
         while (true) {
+            site.* = at;
             if (try w.pathOf(at)) |path| return path;
             at = switch (w.tree.nodeTag(at)) {
                 .field_access, .grouped_expression => w.tree.nodeData(at).node_and_token[0],
@@ -325,7 +333,8 @@ const Walker = struct {
     /// A finding for the path `node` is, if a name written in it is
     /// deprecated.
     fn report(w: *Walker, node: Node.Index) Index.Error!void {
-        const path = try w.resolved(node) orelse return;
+        var site: Node.Index = undefined;
+        const path = try w.resolvedAt(node, &site) orelse return;
         // The first deprecated name is where the finding points. What it
         // says is of the last one that has a replacement, since that
         // replacement is a whole path: `std.builtin.OptimizeMode` is
@@ -348,7 +357,7 @@ const Walker = struct {
         var written: std.ArrayList(u8) = .empty;
         try written.appendSlice(w.arena, path.root);
         for (path.decls[0 .. said + 1]) |id| try written.print(w.arena, ".{s}", .{w.world.index.decl(id).name});
-        try w.add(path.tokens[at - path.bound], written.items, written.items, deprecation, .exact, try w.rewrite(path, said, deprecation));
+        try w.add(path.tokens[at - path.bound], written.items, written.items, deprecation, .exact, try w.rewrite(path, said, site, deprecation));
     }
 
     /// A finding for the name of the field access `node`, if what is left
@@ -423,10 +432,14 @@ const Walker = struct {
     /// `std` on. Where nothing written leads there (`fs.path`, with `fs`
     /// a name for `std.fs`), the whole new path is written if the module's
     /// own name is in scope.
-    fn rewrite(w: *Walker, path: Path, said: usize, deprecation: World.Deprecation) Index.Error!Rewrite {
+    fn rewrite(w: *Walker, path: Path, said: usize, site: Node.Index, deprecation: World.Deprecation) Index.Error!Rewrite {
         const tree = w.tree;
         const replacement = deprecation.replacement orelse return .{ .left = .no_replacement };
-        if (!replacement.renames) return .{ .left = .not_a_rename };
+        if (!replacement.renames) {
+            const method = replacement.method orelse return .{ .left = .not_a_rename };
+            if (try w.rewriteCall(path, said, site, method)) |fix| return .{ .fix = fix };
+            return .{ .left = .not_a_rename };
+        }
         const target = replacement.text;
         const said_token = path.tokens[said - path.bound];
         const end = tree.tokenStart(said_token) + tree.tokenSlice(said_token).len;
@@ -469,6 +482,40 @@ const Walker = struct {
         };
     }
 
+    /// The rewrite of the call at `site` of a function that passes its
+    /// parameters on to the method `method` of its first:
+    /// `std.fmt.allocPrint(gpa, f, args)` to `gpa.print(f, args)`. Made
+    /// only for a call of the function by the path `path`, whose first
+    /// argument is a name or a path of names: nothing then runs in
+    /// another order, and it needs no parentheses to have a method
+    /// called on it. What the call is made of after that argument stays
+    /// as it is written.
+    fn rewriteCall(w: *Walker, path: Path, said: usize, site: Node.Index, method: []const u8) Index.Error!?Finding.Fix {
+        const tree = w.tree;
+        if (said + 1 != path.decls.len) return null;
+        var buffer: [1]Node.Index = undefined;
+        const call = tree.fullCall(&buffer, site) orelse return null;
+        if (call.ast.params.len == 0) return null;
+        const first = call.ast.params[0];
+        if (!plainValue(tree, first)) return null;
+        // A deprecated name in it is rewritten first, and this call the
+        // next time round.
+        if (try w.resolved(first)) |named| {
+            for (named.decls[named.bound..]) |id| {
+                if (try w.world.deprecation(id) != null) return null;
+            }
+        }
+        const start = tree.tokenStart(tree.firstToken(call.ast.fn_expr));
+        const text = try w.arena.print("{s}.{s}(", .{ tree.getNodeSource(first), method });
+        if (call.ast.params.len == 1) return .{ .start = start, .end = tree.tokenStart(tree.lastToken(site)), .text = text };
+        const comma = tree.lastToken(first) + 1;
+        if (tree.tokenTag(comma) != .comma) return null;
+        // Up to the next argument where it is on the same line.
+        var end = tree.tokenStart(comma) + 1;
+        while (end < tree.source.len and (tree.source[end] == ' ' or tree.source[end] == '\t')) end += 1;
+        return .{ .start = start, .end = end, .text = text };
+    }
+
     /// `path` written out from its module through its first `count`
     /// names.
     fn fullPath(w: *Walker, path: Path, count: usize) Allocator.Error![]const u8 {
@@ -484,6 +531,16 @@ const Walker = struct {
         if (first < 2) return null;
         if (tree.tokenTag(first - 1) != .period or tree.tokenTag(first - 2) != .identifier) return null;
         return first - 2;
+    }
+
+    /// Whether `node` is a name, or names joined by dots.
+    fn plainValue(tree: *const Ast, node: Node.Index) bool {
+        var at = node;
+        while (true) switch (tree.nodeTag(at)) {
+            .identifier => return true,
+            .field_access => at = tree.nodeData(at).node_and_token[0],
+            else => return false,
+        };
     }
 
     /// Whether `prefix`, a path, is `path` or what `path` goes through.

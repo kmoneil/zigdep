@@ -298,6 +298,40 @@ pub const Index = struct {
         return index.valueContainer(scope, inner, 0);
     }
 
+    /// What a function that only passes its parameters on passes them
+    /// to: its body is one `return` of a call whose arguments are its
+    /// parameters, each once and in their order. Calling what it calls,
+    /// with the same arguments, is calling it.
+    pub fn forwardsTo(index: *Index, id: DeclId) Error!?Forward {
+        const d = index.decl(id).*;
+        if (d.kind != .function) return null;
+        const tree = index.treeOf(d.container);
+        const passed = passedOn(tree, d.node) orelse return null;
+        const callee = passed.callee;
+        // `return first.method(second, third);`
+        if (passed.skipped == 1) {
+            const type_node = passed.first_type orelse return null;
+            // A method of the type written, or of what a pointer to it
+            // points at: an optional or a slice has none.
+            const inner = if (tree.fullPtrType(type_node)) |pointer|
+                (if (pointer.size == .one) pointer.ast.child_type else return null)
+            else
+                type_node;
+            if (try index.valueContainer(d.container, inner, 0) == null) return null;
+            return .{ .method = identifier(tree, tree.nodeData(callee).node_and_token[1]) };
+        }
+        const target = try index.valueDecl(d.container, callee, 0) orelse return null;
+        if (target == id) return null;
+        return .{ .function = target };
+    }
+
+    pub const Forward = union(enum) {
+        /// `return other(a, b);`
+        function: DeclId,
+        /// `return a.method(b);`: the method's name.
+        method: []const u8,
+    };
+
     /// The declaration `id` is another name for, when its initializer is a
     /// name or a path that resolves: `pub const indexOf = find;`.
     pub fn aliasOf(index: *Index, id: DeclId) Error!?DeclId {
@@ -518,6 +552,62 @@ pub const Index = struct {
         return id;
     }
 };
+
+/// The call a function that only passes its parameters on makes.
+const PassedOn = struct {
+    /// What is called.
+    callee: Node.Index,
+    /// How many of the parameters are not arguments: 0, or 1 when the
+    /// first is what a method is called on.
+    skipped: usize,
+    /// The first parameter's type, if one is written.
+    first_type: ?Node.Index,
+};
+
+/// The call the function declared at `node` makes, if making it is all
+/// the function does: `return callee(a, b);` or `return a.callee(b);`,
+/// `a` and `b` its parameters in their order.
+fn passedOn(tree: *const Ast, node: Node.Index) ?PassedOn {
+    const proto_node, const value = soleReturn(tree, node) orelse return null;
+    var call_buffer: [1]Node.Index = undefined;
+    const call = tree.fullCall(&call_buffer, value) orelse return null;
+    const callee = call.ast.fn_expr;
+
+    var proto_buffer: [1]Node.Index = undefined;
+    const proto = tree.fullFnProto(&proto_buffer, proto_node).?;
+    var params = proto.iterate(tree);
+    const first = params.next() orelse return null;
+    const first_name = identifier(tree, first.name_token orelse return null);
+    // Whether the first parameter is what the method is called on.
+    const on_first = tree.nodeTag(callee) == .field_access and isName(tree, tree.nodeData(callee).node_and_token[0], first_name);
+    var passed: usize = 0;
+    if (!on_first) {
+        if (call.ast.params.len == 0 or !isName(tree, call.ast.params[0], first_name)) return null;
+        passed = 1;
+    }
+    while (params.next()) |param| : (passed += 1) {
+        const name = identifier(tree, param.name_token orelse return null);
+        if (passed >= call.ast.params.len or !isName(tree, call.ast.params[passed], name)) return null;
+    }
+    if (passed != call.ast.params.len) return null;
+    return .{ .callee = callee, .skipped = @intFromBool(on_first), .first_type = first.type_expr };
+}
+
+/// The prototype of the function declared at `node` and the value it
+/// returns, if returning it is all its body does.
+fn soleReturn(tree: *const Ast, node: Node.Index) ?struct { Node.Index, Node.Index } {
+    if (tree.nodeTag(node) != .fn_decl) return null;
+    const proto_node, const body = tree.nodeData(node).node_and_node;
+    var block_buffer: [2]Node.Index = undefined;
+    const statements = tree.blockStatements(&block_buffer, body) orelse return null;
+    if (statements.len != 1 or tree.nodeTag(statements[0]) != .@"return") return null;
+    return .{ proto_node, tree.nodeData(statements[0]).opt_node.unwrap() orelse return null };
+}
+
+/// Whether `node` is the identifier `name`.
+fn isName(tree: *const Ast, node: Node.Index, name: []const u8) bool {
+    return tree.nodeTag(node) == .identifier and std.mem.eql(u8, identifier(tree, tree.nodeMainToken(node)), name);
+}
 
 /// The type expression written for `d`: a field's type, an annotation, a
 /// function's return type.
@@ -1090,4 +1180,95 @@ test "open: a checked file's names lead into std, and the files beside it are no
     const run = (try index.typeOf(index.member(inner, "run").?)).?;
     try std.testing.expectEqual(run, (try index.typeOf(index.member(file, "make").?)).?);
     try std.testing.expectEqual(run, (try typeOfPath(&index, root, "Build.addRun")).?);
+}
+
+test "forwardsTo: a function that only passes its parameters on, in their order" {
+    var index: Index = .init(std.testing.allocator, .{ .memory = &.{
+        .{ .path = "std.zig", .text =
+        \\pub const mem = @import("mem.zig");
+        \\pub const Gpa = struct {
+        \\    pub fn print(a: Gpa, comptime f: []const u8, args: anytype) void {
+        \\        _ = .{ a, f, args };
+        \\    }
+        \\};
+        \\pub fn bufPrint(buf: []u8, comptime f: []const u8, args: anytype) usize {
+        \\    return mem.print(buf, f, args);
+        \\}
+        \\pub fn allocPrint(gpa: Gpa, comptime f: []const u8, args: anytype) void {
+        \\    return gpa.print(f, args);
+        \\}
+        \\pub fn byPointer(gpa: *const Gpa, n: usize) void {
+        \\    return gpa.print(n);
+        \\}
+        \\pub fn swapped(a: []u8, b: []const u8) usize {
+        \\    return mem.print(b, a);
+        \\}
+        \\pub fn extra(buf: []u8) usize {
+        \\    return mem.print(buf, "x", .{});
+        \\}
+        \\pub fn twice(buf: []u8) usize {
+        \\    return mem.print(buf, buf);
+        \\}
+        \\pub fn dropped(buf: []u8, unused: u8) usize {
+        \\    return mem.print(buf);
+        \\}
+        \\pub fn more(buf: []u8) usize {
+        \\    _ = buf;
+        \\    return mem.print(buf);
+        \\}
+        \\pub fn cast(buf: []u8) usize {
+        \\    return @intCast(mem.print(buf));
+        \\}
+        \\pub fn onOptional(gpa: ?Gpa, n: usize) void {
+        \\    return gpa.print(n);
+        \\}
+        \\pub fn onAny(gpa: anytype, n: usize) void {
+        \\    return gpa.print(n);
+        \\}
+        \\pub fn onSlice(text: []const u8, n: usize) void {
+        \\    return text.print(n);
+        \\}
+        \\pub fn itself(n: usize) usize {
+        \\    return itself(n);
+        \\}
+        \\pub fn unknown(n: usize) usize {
+        \\    return nowhere(n);
+        \\}
+        \\pub fn none() usize {
+        \\    return mem.zero();
+        \\}
+        \\
+        },
+        .{ .path = "mem.zig", .text =
+        \\pub fn print(buf: []u8, comptime f: []const u8, args: anytype) usize {
+        \\    _ = .{ buf, f, args };
+        \\    return 0;
+        \\}
+        \\pub fn zero() usize {
+        \\    return 0;
+        \\}
+        \\
+        },
+    } });
+    defer index.deinit();
+    const root = (try index.addModule("std", "std.zig")).?;
+    const print = index.member((try index.leadsTo(index.member(root, "mem").?)).?, "print").?;
+
+    try std.testing.expectEqual(print, (try index.forwardsTo(index.member(root, "bufPrint").?)).?.function);
+    try std.testing.expectEqualStrings("print", (try index.forwardsTo(index.member(root, "allocPrint").?)).?.method);
+    try std.testing.expectEqualStrings("print", (try index.forwardsTo(index.member(root, "byPointer").?)).?.method);
+    // Not the same call: another order, another argument, one twice, one
+    // left out, more in the body, or the result changed.
+    for ([_][]const u8{ "swapped", "extra", "twice", "dropped", "more", "cast" }) |name| {
+        try std.testing.expectEqual(null, try index.forwardsTo(index.member(root, name).?));
+    }
+    // A method of what is not a container the index knows.
+    for ([_][]const u8{ "onOptional", "onAny", "onSlice" }) |name| {
+        try std.testing.expectEqual(null, try index.forwardsTo(index.member(root, name).?));
+    }
+    // Itself, a name that is not there, a function with no parameter,
+    // and what is no function.
+    for ([_][]const u8{ "itself", "unknown", "none", "mem" }) |name| {
+        try std.testing.expectEqual(null, try index.forwardsTo(index.member(root, name).?));
+    }
 }

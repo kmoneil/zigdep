@@ -156,15 +156,18 @@ says.
 
 ### fix
 
-`zigdep --fix <paths>` rewrites a use only where the new name is the
-same declaration under another name, so the code means what it meant.
+`zigdep --fix <paths>` rewrites a use only where the code keeps its
+meaning: the new name is the same declaration under another name, or the
+old function does nothing but pass its arguments on, as
+`std.fmt.allocPrint(gpa, f, args)` does to `gpa.print(f, args)`.
 `--fix --dry-run` prints the diff and writes nothing:
 
 ```zig
 const std = @import("std");
-pub fn join(gpa: std.mem.Allocator, a: []const u8, b: []const u8) ![]u8 {
-    const at = std.mem.indexOf(u8, a, b) orelse a.len;
-    return std.fmt.allocPrint(gpa, "{s}{s}", .{ a[0..at], b });
+pub fn label(gpa: std.mem.Allocator, buf: []u8, name: []const u8) ![]u8 {
+    const dot = std.mem.indexOfScalar(u8, name, '.') orelse name.len;
+    std.mem.copyForwards(u8, buf, name[0..dot]);
+    return std.fmt.allocPrint(gpa, "{s}!", .{buf[0..dot]});
 }
 ```
 
@@ -172,12 +175,14 @@ pub fn join(gpa: std.mem.Allocator, a: []const u8, b: []const u8) ![]u8 {
 $ zigdep --fix --dry-run a.zig
 --- a/a.zig
 +++ b/a.zig
-@@ -1,5 +1,5 @@
+@@ -1,6 +1,6 @@
  const std = @import("std");
- pub fn join(gpa: std.mem.Allocator, a: []const u8, b: []const u8) ![]u8 {
--    const at = std.mem.indexOf(u8, a, b) orelse a.len;
-+    const at = std.mem.find(u8, a, b) orelse a.len;
-     return std.fmt.allocPrint(gpa, "{s}{s}", .{ a[0..at], b });
+ pub fn label(gpa: std.mem.Allocator, buf: []u8, name: []const u8) ![]u8 {
+-    const dot = std.mem.indexOfScalar(u8, name, '.') orelse name.len;
++    const dot = std.mem.findScalar(u8, name, '.') orelse name.len;
+     std.mem.copyForwards(u8, buf, name[0..dot]);
+-    return std.fmt.allocPrint(gpa, "{s}!", .{buf[0..dot]});
++    return gpa.print("{s}!", .{buf[0..dot]});
  }
 ```
 
@@ -187,21 +192,24 @@ Run `zig fmt` after: a new name is seldom the old one's length. Then do
 the rest by hand. What is left is left because a rewrite could change
 what the code does:
 
-- **not a rename**: the replacement is another function. Read both
-  before changing the call: `zigdep explain <name>` says where the old
-  one is declared, and its body often shows the new call. Above,
-  `std.fmt.allocPrint(gpa, f, args)` is `gpa.print(f, args)`: the
-  allocator is no longer an argument.
+- **no replacement named**: std gives words, not a name. Above,
+  `std.mem.copyForwards` says "use @memmove instead", and `@memmove`
+  takes two slices of one length and no type.
+- **not a rename**: the replacement is another declaration, or the use is
+  not one `--fix` can turn about: the old function kept in a `const`, or
+  called with a first argument that is itself a call. Read both
+  declarations before changing the call: `zigdep explain <name>` says
+  where the old one is, and its body often shows the new call.
 - **reached through a value**: the type was worked out, not looked up.
   Check it is right, then rename.
 - **a builtin function**: `zig fmt` rewrites two of the three.
-- **no replacement named**: std says only that it is deprecated.
 
 ```zig
 const std = @import("std");
-pub fn join(gpa: std.mem.Allocator, a: []const u8, b: []const u8) ![]u8 {
-    const at = std.mem.find(u8, a, b) orelse a.len;
-    return gpa.print("{s}{s}", .{ a[0..at], b });
+pub fn label(gpa: std.mem.Allocator, buf: []u8, name: []const u8) ![]u8 {
+    const dot = std.mem.findScalar(u8, name, '.') orelse name.len;
+    @memmove(buf[0..dot], name[0..dot]);
+    return gpa.print("{s}!", .{buf[0..dot]});
 }
 ```
 

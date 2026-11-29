@@ -94,16 +94,21 @@ pub const Fixed = struct {
     /// The file's text with the rewrites made. Null when there is none to
     /// make.
     source: ?[:0]const u8 = null,
-    /// The rewrites, in source order.
-    fixes: []const Finding.Fix = &.{},
+    /// How many uses were rewritten.
+    rewritten: usize = 0,
     /// How many uses are left as they are, by why.
     left: std.EnumArray(Finding.Left, usize) = .initFill(0),
 };
 
+/// How many times a file's rewrites are made over: a rewrite inside
+/// another (a renamed argument of a call that is itself rewritten) is
+/// made in what the outer one gives, the next time round.
+const max_passes = 6;
+
 pub const FixError = Index.Error || error{
-    /// The text with the rewrites made does not parse, or a check of it
-    /// finds a use it would rewrite again: a rewrite went wrong, and the
-    /// file is best left alone.
+    /// The text with the rewrites made does not parse, or there is still
+    /// a use to rewrite however often they are made: a rewrite went
+    /// wrong, and the file is best left alone.
     FixDidNotHold,
 };
 
@@ -112,31 +117,39 @@ pub const FixError = Index.Error || error{
 /// Allocated with `arena`; `gpa` holds the trees while they are read.
 pub fn fixSource(gpa: Allocator, arena: Allocator, source: [:0]const u8, world: *World, only: Only) FixError!Fixed {
     var fixed: Fixed = .{};
-    var fixes: std.ArrayList(Finding.Fix) = .empty;
-    {
-        var tree = try Ast.parse(gpa, source, .{});
-        defer tree.deinit(gpa);
-        // A file that does not parse is the check's to report.
-        if (tree.errors.len > 0) return fixed;
-        for (try findings(arena, &tree, world)) |finding| {
-            if (!only.takes(finding)) continue;
-            if (finding.fix) |fix| {
-                try fixes.append(arena, fix);
-            } else if (finding.left) |left| fixed.left.getPtr(left).* += 1;
+    var text = source;
+    for (0..max_passes) |pass| {
+        const fixes = try fixesIn(gpa, arena, text, world, only, &fixed.left) orelse {
+            // A file that does not parse is the check's to report; a
+            // rewrite that does not is no rewrite.
+            return if (pass == 0) fixed else error.FixDidNotHold;
+        };
+        if (fixes.len == 0) {
+            if (pass > 0) fixed.source = text;
+            return fixed;
         }
+        text, const made = try fix_zig.apply(arena, text, fixes);
+        fixed.rewritten += made;
     }
-    if (fixes.items.len == 0) return fixed;
-    const rewritten = try fix_zig.apply(arena, source, fixes.items);
+    return error.FixDidNotHold;
+}
 
-    var tree = try Ast.parse(gpa, rewritten, .{});
+/// The rewrites to make in `text` among what `only` takes, and into
+/// `left` how many uses have none, by why. Null if `text` does not parse.
+fn fixesIn(gpa: Allocator, arena: Allocator, text: [:0]const u8, world: *World, only: Only, left: *std.EnumArray(Finding.Left, usize)) Index.Error!?[]const Finding.Fix {
+    var tree = try Ast.parse(gpa, text, .{});
     defer tree.deinit(gpa);
-    if (tree.errors.len > 0) return error.FixDidNotHold;
+    if (tree.errors.len > 0) return null;
+    var fixes: std.ArrayList(Finding.Fix) = .empty;
+    // What is left is what is left when there is no more to rewrite.
+    left.* = .initFill(0);
     for (try findings(arena, &tree, world)) |finding| {
-        if (finding.fix != null and only.takes(finding)) return error.FixDidNotHold;
+        if (!only.takes(finding)) continue;
+        if (finding.fix) |fix| {
+            try fixes.append(arena, fix);
+        } else if (finding.left) |why| left.getPtr(why).* += 1;
     }
-    fixed.source = rewritten;
-    fixed.fixes = fixes.items;
-    return fixed;
+    return fixes.items;
 }
 
 /// Runs every rule over `tree` and returns the findings no allow comment

@@ -233,7 +233,7 @@ fn mend(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, path: []const 
     for (std.enums.values(report.Finding.Left)) |left| mended.left.getPtr(left).* += fixed.left.get(left);
     const rewritten = fixed.source orelse return source;
     if (run.dry_run) {
-        try fix.writeDiff(arena, out, path, source, rewritten, fixed.fixes);
+        try fix.writeDiff(arena, out, path, source, rewritten);
     } else replaceFile(io, path, rewritten) catch |err| switch (err) {
         error.Canceled => |e| return e,
         else => {
@@ -242,7 +242,7 @@ fn mend(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, path: []const 
             return source;
         },
     };
-    mended.rewritten += fixed.fixes.len;
+    mended.rewritten += fixed.rewritten;
     mended.files += 1;
     return if (run.dry_run) source else rewritten;
 }
@@ -894,17 +894,17 @@ test "--fix rewrites the renames and reports what is left; --dry-run shows the d
     defer tmp.cleanup();
     const before =
         \\const std = @import("std");
-        \\pub fn f(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+        \\pub fn f(buf: []u8, text: []const u8) void {
         \\    _ = std.mem.indexOfScalar(u8, text, ' ');
-        \\    return std.fmt.allocPrint(gpa, "{s}", .{text});
+        \\    std.mem.copyForwards(u8, buf, text);
         \\}
         \\
     ;
     const after =
         \\const std = @import("std");
-        \\pub fn f(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+        \\pub fn f(buf: []u8, text: []const u8) void {
         \\    _ = std.mem.findScalar(u8, text, ' ');
-        \\    return std.fmt.allocPrint(gpa, "{s}", .{text});
+        \\    std.mem.copyForwards(u8, buf, text);
         \\}
         \\
     ;
@@ -919,14 +919,14 @@ test "--fix rewrites the renames and reports what is left; --dry-run shows the d
         \\+++ b/a.zig
         \\@@ -1,5 +1,5 @@
         \\ const std = @import("std");
-        \\ pub fn f(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+        \\ pub fn f(buf: []u8, text: []const u8) void {
         \\-    _ = std.mem.indexOfScalar(u8, text, ' ');
         \\+    _ = std.mem.findScalar(u8, text, ' ');
-        \\     return std.fmt.allocPrint(gpa, "{s}", .{text});
+        \\     std.mem.copyForwards(u8, buf, text);
         \\ }
         \\
     , dry.stdout);
-    try std.testing.expectEqualStrings("zigdep: would rewrite 1 use in 1 file, left 1 (not a rename 1)\n", dry.stderr);
+    try std.testing.expectEqualStrings("zigdep: would rewrite 1 use in 1 file, left 1 (no replacement named 1)\n", dry.stderr);
     const untouched = try tmp.dir.readFileAlloc(io, "a.zig", gpa, .limited(1 << 16));
     defer gpa.free(untouched);
     try std.testing.expectEqualStrings(before, untouched);
@@ -934,8 +934,8 @@ test "--fix rewrites the renames and reports what is left; --dry-run shows the d
     const fixed = try runIn(gpa, io, tmp.dir, &.{ "--fix", "." });
     defer fixed.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, fixed.term);
-    try std.testing.expectEqualStrings("a.zig:4:20: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print\n", fixed.stdout);
-    try std.testing.expectEqualStrings("zigdep: rewrote 1 use in 1 file, left 1 (not a rename 1)\n", fixed.stderr);
+    try std.testing.expectEqualStrings("a.zig:4:13: deprecated: std.mem.copyForwards: use @memmove instead\n", fixed.stdout);
+    try std.testing.expectEqualStrings("zigdep: rewrote 1 use in 1 file, left 1 (no replacement named 1)\n", fixed.stderr);
     const written = try tmp.dir.readFileAlloc(io, "a.zig", gpa, .limited(1 << 16));
     defer gpa.free(written);
     try std.testing.expectEqualStrings(after, written);
@@ -943,10 +943,10 @@ test "--fix rewrites the renames and reports what is left; --dry-run shows the d
     const again = try runIn(gpa, io, tmp.dir, &.{ "--fix", "." });
     defer again.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, again.term);
-    try std.testing.expectEqualStrings("zigdep: rewrote 0 uses in 0 files, left 1 (not a rename 1)\n", again.stderr);
+    try std.testing.expectEqualStrings("zigdep: rewrote 0 uses in 0 files, left 1 (no replacement named 1)\n", again.stderr);
 
     // Narrowed away from what is left: nothing to rewrite, nothing to report.
-    const narrowed = try runIn(gpa, io, tmp.dir, &.{ "--fix", "--only", "std.mem", "." });
+    const narrowed = try runIn(gpa, io, tmp.dir, &.{ "--fix", "--only", "std.fmt", "." });
     defer narrowed.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, narrowed.term);
     try std.testing.expectEqualStrings("zigdep: rewrote 0 uses in 0 files\n", narrowed.stderr);

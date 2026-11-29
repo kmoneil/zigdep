@@ -29,10 +29,9 @@ pub fn chained(text: []const u8) ?usize {
 }
 
 /// What is not a rename is left as it is.
-pub fn left(gpa: std.mem.Allocator, b: *std.Build, text: []const u8) ![]const u8 {
-    // Another function: `gpa.print` takes no allocator argument.
-    const copy = try std.fmt.allocPrint(gpa, "{s}", .{text});
-    defer gpa.free(copy);
+pub fn left(buf: []u8, b: *std.Build, text: []const u8) []const u8 {
+    // std names no one thing to write in its place: "use @memmove".
+    std.mem.copyForwards(u8, buf, text);
     // Reached through a value.
     _ = b.dupe(text);
     // zigdep: allow deprecated an allowed use is not reported or rewritten
@@ -42,5 +41,5 @@ pub fn left(gpa: std.mem.Allocator, b: *std.Build, text: []const u8) ![]const u8
 
 // error
 //
-// :34:30: error: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
-// :37:11: error: deprecated: std.Build.dupe (b is a std.Build), use std.Build.Graph.dupeString
+// :34:13: error: deprecated: std.mem.copyForwards: use @memmove instead
+// :36:11: error: deprecated: std.Build.dupe (b is a std.Build), use std.Build.Graph.dupeString

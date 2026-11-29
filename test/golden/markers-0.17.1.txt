@@ -78,7 +78,7 @@ std.Target.Cpu.Arch.isRISCV	deprecated	std.Target.Cpu.Arch.isRiscv	whole	in 0.18
 std.Target.Cpu.Arch.isSPARC	deprecated	std.Target.Cpu.Arch.isSparc	whole	in 0.18.0	alias	Target.zig:1662
 std.Target.Cpu.Arch.isSpirV	deprecated	std.Target.Cpu.Arch.isSpirv	whole	in 0.18.0	alias	Target.zig:1672
 std.Target.Os.Tag.isBSD	deprecated	-	-	in 0.18.0	-	Target.zig:94
-std.Target.Query.allocDescription	deprecated	std.Target.Query.zigTriple	whole	-	-	Target/Query.zig:557
+std.Target.Query.allocDescription	deprecated	std.Target.Query.zigTriple	whole	-	forwards to .zigTriple	Target/Query.zig:557
 std.Target.Query.setGnuLibCVersion	deprecated	std.Target.Query.glibc_version	whole	-	-	Target/Query.zig:562
 std.Target.hurdTuple	deprecated	std.zig.target.hurdTuple	whole	in 0.18.0	-	Target.zig:2221
 std.Target.hurdTupleSimple	deprecated	std.zig.target.hurdTupleSimple	whole	in 0.18.0	-	Target.zig:2216
@@ -206,10 +206,10 @@ std.elf.STT_TLS	deprecated	@intFromEnum(std.elf.STT.TLS)	none	-	-	elf.zig:578
 std.elf.Sym	deprecated	std.elf.ElfN.Sym	part	-	-	elf.zig:1731
 std.enums.EnumMap	usage	-	-	-	-	enums.zig:425
 std.fmt.BufPrintError	deprecated	std.mem.PrintError	whole	-	alias	fmt.zig:597
-std.fmt.allocPrint	deprecated	std.mem.Allocator.print	whole	-	-	fmt.zig:625
-std.fmt.allocPrintSentinel	deprecated	std.mem.Allocator.printSentinel	whole	-	-	fmt.zig:630
-std.fmt.bufPrint	deprecated	std.mem.print	whole	-	-	fmt.zig:600
-std.fmt.bufPrintSentinel	deprecated	std.mem.printSentinel	whole	-	-	fmt.zig:605
+std.fmt.allocPrint	deprecated	std.mem.Allocator.print	whole	-	forwards to .print	fmt.zig:625
+std.fmt.allocPrintSentinel	deprecated	std.mem.Allocator.printSentinel	whole	-	forwards to .printSentinel	fmt.zig:630
+std.fmt.bufPrint	deprecated	std.mem.print	whole	-	forwards	fmt.zig:600
+std.fmt.bufPrintSentinel	deprecated	std.mem.printSentinel	whole	-	forwards	fmt.zig:605
 std.fs.base64_alphabet	deprecated	std.base64.url_safe_alphabet_chars	whole	-	alias	fs.zig:8
 std.fs.base64_decoder	deprecated	std.base64.url_safe.Decoder	part	-	-	fs.zig:12
 std.fs.base64_encoder	deprecated	std.base64.url_safe.Encoder	part	-	-	fs.zig:10
