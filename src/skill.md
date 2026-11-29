@@ -290,6 +290,10 @@ pub fn build(b: *std.Build) void {
 }
 ```
 
+To have it run after every edit, without being asked, `docs/agents.md`
+in zigdep's repository has a Claude Code hook: it runs `zigdep --diff
+HEAD` on each `.zig` file edited and hands the findings to the model.
+
 ## What catches agents out
 
 - **Writing from memory.** The name you are sure of is the one to ask

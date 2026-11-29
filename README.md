@@ -221,6 +221,12 @@ wrote .claude/skills/zigdep/SKILL.md
 The file written says when to load the skill and has the agent run `zigdep
 skill`, so it is never older than the zigdep installed.
 
+A Claude Code hook runs `zigdep --diff HEAD` after each edit to a `.zig`
+file and hands the findings to the model, which fixes them in its next
+step: [docs/agents.md](docs/agents.md) has the script and the settings.
+[docs/ci.md](docs/ci.md) has the `zig build` step, as a program on the
+PATH or as a package, and the commands for a pull request.
+
 ## Developing
 
 Zig 0.17.1, no dependencies. `zig build test` runs the tests, `zig fmt

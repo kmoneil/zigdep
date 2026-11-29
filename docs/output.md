@@ -8,6 +8,9 @@ adds one line on stderr in every form:
 zigdep: checked 12 files against Zig 0.17.1 (/usr/lib/zig/std), 3 findings (deprecated 2, allow 1)
 ```
 
+With `--diff HEAD` it counts only the files the change touched: `checked
+2 files changed since HEAD against ...`.
+
 The Zig is the one whose standard library was read. A clean run against
 another Zig than the one that builds the code says nothing about the code,
 so the line names it. A standard library named by `--zig-lib-dir` or

@@ -1447,6 +1447,74 @@ test "--diff with --check: the baseline has the file whole, then the lines; with
     try std.testing.expect(std.mem.find(u8, written, "return std.mem.indexOf(u8, text[a..], \"b\")") != null);
 }
 
+/// Runs scripts/claude-hook.sh in `dir` as Claude Code runs a PostToolUse
+/// hook: the hook's JSON, for an edit of `file`, on stdin.
+fn runHook(gpa: std.mem.Allocator, io: Io, dir: Io.Dir, file: []const u8, environment: *const std.process.Environ.Map) !Ran {
+    const script = try Io.Dir.cwd().realPathFileAlloc(io, "scripts/claude-hook.sh", gpa);
+    defer gpa.free(script);
+    var json: Io.Writer.Allocating = .init(gpa);
+    defer json.deinit();
+    try std.json.Stringify.value(.{ .tool_name = "Edit", .tool_input = .{ .file_path = file } }, .{}, &json.writer);
+    const result = try std.process.run(gpa, io, .{
+        .argv = &.{ "bash", "-c", "printf '%s' \"$1\" | \"$2\"", "hook", json.written(), script },
+        .cwd = .{ .dir = dir },
+        .environ_map = environment,
+    });
+    return .{ .term = result.term, .stdout = result.stdout, .stderr = result.stderr };
+}
+
+test "the Claude Code hook: what is on the lines an edit changed goes back to the model, with exit 2" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // zigdep as the build made it, and the zig that built it on the PATH.
+    var environment = try std.testing.environ.createMap(gpa);
+    defer environment.deinit();
+    try environment.put("ZIGDEP", try Io.Dir.cwd().realPathFileAlloc(io, test_options.zigdep_exe, arena));
+    try environment.put("PATH", try arena.print("{s}:{s}", .{ Io.Dir.path.dirname(test_options.zig_exe).?, environment.get("PATH") orelse "/usr/bin:/bin" }));
+    const jq = std.process.run(gpa, io, .{ .argv = &.{ "bash", "-c", "command -v jq" }, .environ_map = &environment }) catch return error.SkipZigTest;
+    gpa.free(jq.stdout);
+    gpa.free(jq.stderr);
+    if (jq.term != .exited or jq.term.exited != 0) return error.SkipZigTest;
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = diffSource("\"b\"", true) });
+    try gitIn(gpa, io, tmp.dir, &.{ "init", "-q", "." });
+    try commitAll(gpa, io, tmp.dir);
+    const file = try tmp.dir.realPathFileAlloc(io, "a.zig", arena);
+
+    // Its old uses, unchanged since the commit, are not the edit's.
+    const old = try runHook(gpa, io, tmp.dir, file, &environment);
+    defer old.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, old.term);
+    try std.testing.expectEqualStrings("", old.stderr);
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = comptime diffSource("\"b\"", true) ++ "pub const y = std.mem.lastIndexOf;\n" });
+    const new = try runHook(gpa, io, tmp.dir, file, &environment);
+    defer new.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, new.term);
+    try std.testing.expectEqualStrings("", new.stdout);
+    try std.testing.expectEqualStrings(try arena.print("{s}:8:23: deprecated: std.mem.lastIndexOf, use std.mem.findLast\n", .{file}), new.stderr);
+
+    // Not Zig: nothing to say.
+    const other = try runHook(gpa, io, tmp.dir, try arena.print("{s}.md", .{file}), &environment);
+    defer other.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, other.term);
+    try std.testing.expectEqualStrings("", other.stderr);
+
+    // No zigdep: an error the user sees, not the model.
+    try environment.put("ZIGDEP", "no-such-zigdep");
+    const missing = try runHook(gpa, io, tmp.dir, file, &environment);
+    defer missing.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, missing.term);
+    try std.testing.expectEqualStrings("zigdep hook: no-such-zigdep is not on the PATH\n", missing.stderr);
+}
+
 test "parseArgs: --diff" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

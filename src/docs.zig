@@ -1,6 +1,6 @@
 //! `docs/output.md` and the JSON form name the same fields: every key a
 //! report holds is listed there, and every name listed there is a key a
-//! report holds.
+//! report holds. And `docs/agents.md` shows the hook script as it is.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -73,4 +73,17 @@ test "docs/output.md lists every field of a JSON report, and no other" {
     };
     try std.testing.expect(ok);
     try std.testing.expect(found.count() >= 13);
+}
+
+test "docs/agents.md shows scripts/claude-hook.sh as it is" {
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const doc = try std.Io.Dir.cwd().readFileAlloc(io, "docs/agents.md", arena, .limited(1 << 20));
+    const script = try std.Io.Dir.cwd().readFileAlloc(io, "scripts/claude-hook.sh", arena, .limited(1 << 20));
+    const fence = "\n```sh\n";
+    const start = (std.mem.find(u8, doc, fence) orelse return error.NoScriptShown) + fence.len;
+    const end = std.mem.findPos(u8, doc, start, "\n```\n") orelse return error.Unclosed;
+    try std.testing.expectEqualStrings(script, doc[start .. end + 1]);
 }
