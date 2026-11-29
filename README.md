@@ -234,6 +234,15 @@ Zig 0.17.1, no dependencies. `zig build test` runs the tests, `zig fmt
 source and [gnarl](https://github.com/kmoneil/gnarl)'s complexity check, so
 zigvet and gnarl need to be on the PATH.
 
+Code nobody here wrote is the measure. `scripts/wild-corpus.sh` makes
+shallow clones of fourteen public Zig projects in `.wild/` and prints
+their directories. `scripts/corpus-diff.sh --base <ref> <dir>...` runs two
+builds of zigdep over them and prints only the findings that differ, and
+each build's time: run it before a change to the index, the markers or
+the resolver. Before a release, `scripts/read-sample.sh` picks fifty
+findings at random, exact and inferred, each with the lines above it, to
+be read by hand and marked right or wrong.
+
 `test/cases/` holds the cases, in the form of the Zig compiler's own: source,
 then `// error` and the findings expected, or `// compile`. Each is compiled
 too: one under `deprecated/` has to compile. `test/golden/` holds how every

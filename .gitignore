@@ -33,3 +33,6 @@ zig-pkg/
 
 # pawl
 .pawl/
+# Scratch corpus: the wild clones, and this machine's own trees.
+.wild/
+corpus.txt
