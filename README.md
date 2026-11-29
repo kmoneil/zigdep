@@ -46,13 +46,13 @@ The builtin functions the language deprecates are reported too
 (`@intFromEnum`, use `@backingInt` or `@bitCast`), with a hint for those
 `zig fmt` rewrites on its own.
 
-Not yet: names that are gone, and `--fix`.
+Not yet: names that are gone.
 
 ## Usage
 
 ```
 zigdep [--exclude <path>]... [--format <format>] [--summary]
-       [--only <name>] [--removed-by <version>]
+       [--only <name>] [--removed-by <version>] [--fix [--dry-run]]
        [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
 zigdep list [--format text|md|json] [<name>]
 zigdep explain <name>...
@@ -103,6 +103,28 @@ std.mem.find: not deprecated in Zig 0.17.1
 
 `zigdep explain` exits 1 if a name it was given is deprecated, gone or not
 there, and 0 if every one is a name to write.
+
+`zigdep --fix` rewrites the uses that are a rename and nothing else: a
+name that is the same declaration under a new name (`std.mem.indexOf` is
+`std.mem.find`, `std.fs.path` is `std.Io.Dir.path`), so the rewrite cannot
+change what the code means. It then reports what is left, and says on
+stderr how many it rewrote and how many it left, by why:
+
+```console
+$ zigdep --fix --dry-run src     # the diff, and nothing written
+$ zigdep --fix src
+src/text.zig:31:25: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
+zigdep: rewrote 212 uses in 40 files, left 9 (reached through a value 2, not a rename 7)
+```
+
+Left for a person: a replacement that is another function
+(`std.fmt.allocPrint(gpa, ...)` becomes `gpa.print(...)`, which moves an
+argument), a member reached through a value, a builtin function (`zig fmt`
+rewrites two of the three), and a use under an allow comment. A file is
+written whole or not at all, and only if what it becomes still parses and
+has nothing left that `--fix` would rewrite. A new name is seldom
+the old one's length, so run `zig fmt` after: a line it had set in columns
+may need setting again.
 
 A use that has to stay says why, on the line above it:
 

@@ -7,6 +7,7 @@ const Io = std.Io;
 const build_options = @import("build_options");
 const test_options = @import("test_options");
 const check = @import("check.zig");
+const fix = @import("fix.zig");
 const Index = @import("index.zig").Index;
 const query = @import("query.zig");
 const report = @import("report.zig");
@@ -16,7 +17,7 @@ const zig_env = @import("zig_env.zig");
 
 const usage =
     \\Usage: zigdep [--exclude <path>]... [--format <format>] [--summary]
-    \\              [--only <name>] [--removed-by <version>]
+    \\              [--only <name>] [--removed-by <version>] [--fix [--dry-run]]
     \\              [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
     \\       zigdep list [--format text|md|json] [<name>]
     \\       zigdep explain <name>...
@@ -49,6 +50,13 @@ const usage =
     \\  --removed-by <version>
     \\                        Report only uses of what the standard library
     \\                        says is gone by this Zig: 0.18.0.
+    \\  --fix                 Rewrite each use of a name that is the same
+    \\                        declaration under a new name (std.mem.indexOf
+    \\                        to std.mem.find), then report what is left. On
+    \\                        stderr: how many it rewrote, and how many it
+    \\                        left for a person and why.
+    \\  --dry-run             With --fix: print the diff of what it would
+    \\                        write, and write and report nothing.
     \\  --zig-exe <path>      Ask this zig where its standard library is, in
     \\                        place of the one on the PATH.
     \\  --zig-lib-dir <dir>   Read the standard library in <dir>/std, and ask
@@ -137,10 +145,13 @@ fn checkFiles(gpa: std.mem.Allocator, io: Io, files: []const []const u8, world: 
     const cwd = Io.Dir.cwd();
     var unreadable = false;
     var reports: report.Out = .init(out, run.format);
-    try reports.begin();
+    // A dry run prints what would change, and no reports.
+    const reporting = !run.dry_run;
+    if (reporting) try reports.begin();
     var checked: usize = 0;
+    var mended: Mended = .{};
     for (files) |path| {
-        const source = cwd.readFileAllocOptions(io, path, gpa, .limited(max_source_bytes), .of(u8), 0) catch |err| switch (err) {
+        const read = cwd.readFileAllocOptions(io, path, gpa, .limited(max_source_bytes), .of(u8), 0) catch |err| switch (err) {
             error.OutOfMemory => |e| return e,
             else => {
                 std.debug.print("zigdep: {s}: {t}\n", .{ path, err });
@@ -148,14 +159,97 @@ fn checkFiles(gpa: std.mem.Allocator, io: Io, files: []const []const u8, world: 
                 continue;
             },
         };
-        defer gpa.free(source);
+        defer gpa.free(read);
         checked += 1;
-        world.reported += try check.checkSource(gpa, path, source, world, run.only, &reports);
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        defer arena_state.deinit();
+        // What is checked: the file, or with --fix what it becomes.
+        const source = if (run.fix) try mend(gpa, arena_state.allocator(), io, path, read, world, run, out, &mended) else read;
+        if (reporting) world.reported += try check.checkSource(gpa, path, source, world, run.only, &reports);
     }
-    try reports.end();
+    if (reporting) try reports.end();
     try out.flush();
+    if (run.fix) mended.say(run.dry_run);
     if (run.summary) summarize(checked, found, reports.tally);
-    return unreadable;
+    return unreadable or mended.failed;
+}
+
+/// What `--fix` did over a run.
+const Mended = struct {
+    rewritten: usize = 0,
+    files: usize = 0,
+    left: std.EnumArray(report.Finding.Left, usize) = .initFill(0),
+    /// A file's rewrite did not hold, or could not be written.
+    failed: bool = false,
+
+    /// One line on stderr: how many uses were rewritten, and how many
+    /// were left for a person, by why.
+    fn say(mended: Mended, dry_run: bool) void {
+        std.debug.print("zigdep: {s} {d} use{s} in {d} file{s}", .{
+            if (dry_run) "would rewrite" else "rewrote",
+            mended.rewritten,
+            if (mended.rewritten == 1) "" else "s",
+            mended.files,
+            if (mended.files == 1) "" else "s",
+        });
+        var total: usize = 0;
+        for (mended.left.values) |n| total += n;
+        if (total > 0) {
+            std.debug.print(", left {d} (", .{total});
+            var separator: []const u8 = "";
+            for (std.enums.values(report.Finding.Left)) |left| {
+                const n = mended.left.get(left);
+                if (n == 0) continue;
+                std.debug.print("{s}{s} {d}", .{ separator, left.text(), n });
+                separator = ", ";
+            }
+            std.debug.print(")", .{});
+        }
+        std.debug.print("\n", .{});
+    }
+};
+
+/// Makes the rewrites `--fix` makes in the file at `path`, whose text is
+/// `source`: writes the file, or for a dry run its diff to `out`. Returns
+/// the text the file has after, `source` itself when nothing was written.
+fn mend(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, path: []const u8, source: [:0]const u8, world: *World, run: Run, out: *Io.Writer, mended: *Mended) ![:0]const u8 {
+    const fixed = check.fixSource(gpa, arena, source, world, run.only) catch |err| switch (err) {
+        error.FixDidNotHold => {
+            std.debug.print("zigdep: {s}: a rewrite did not hold when its result was checked, so the file is left as it was\n", .{path});
+            mended.failed = true;
+            return source;
+        },
+        else => |e| return e,
+    };
+    for (std.enums.values(report.Finding.Left)) |left| mended.left.getPtr(left).* += fixed.left.get(left);
+    const rewritten = fixed.source orelse return source;
+    if (run.dry_run) {
+        try fix.writeDiff(arena, out, path, source, rewritten, fixed.fixes);
+    } else replaceFile(io, path, rewritten) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        else => {
+            std.debug.print("zigdep: {s}: {t}: not rewritten\n", .{ path, err });
+            mended.failed = true;
+            return source;
+        },
+    };
+    mended.rewritten += fixed.fixes.len;
+    mended.files += 1;
+    return if (run.dry_run) source else rewritten;
+}
+
+/// Writes `text` over the file at `path`, whole or not at all: to a file
+/// beside it, which then takes its name and its permissions.
+fn replaceFile(io: Io, path: []const u8, text: []const u8) !void {
+    const cwd = Io.Dir.cwd();
+    const stat = try cwd.statFile(io, path, .{});
+    var atomic = try cwd.createFileAtomic(io, path, .{ .permissions = stat.permissions, .replace = true });
+    defer atomic.deinit(io);
+    var buffer: [4096]u8 = undefined;
+    var writer = atomic.file.writer(io, &buffer);
+    writer.interface.writeAll(text) catch return writer.err.?;
+    writer.interface.flush() catch return writer.err.?;
+    try atomic.replace(io);
 }
 
 /// Lists what the paths of `run` name into `files`, sorted, each file
@@ -282,6 +376,11 @@ const Run = struct {
     format: report.Format = .text,
     summary: bool = false,
     only: check.Only = .{},
+    /// Rewrite the uses that are a rename, then check what is left.
+    fix: bool = false,
+    /// With `fix`: print the diff of what it would write, and write and
+    /// report nothing.
+    dry_run: bool = false,
 };
 
 /// `-h` and `--help`, `--version`, and an unknown option take effect where
@@ -304,10 +403,7 @@ fn parseRun(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocato
         const arg = args[i];
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) return .help;
         if (std.mem.eql(u8, arg, "--version")) return .version;
-        if (std.mem.eql(u8, arg, "--summary")) {
-            run.summary = true;
-            continue;
-        }
+        if (switched(&run, arg)) continue;
         const valued = optionWithValue(args, &i) orelse {
             if (arg.len > 1 and arg[0] == '-') return .{ .usage_error = try arena.print("unknown option '{s}'", .{arg}) };
             try paths.append(arena, arg);
@@ -316,10 +412,32 @@ fn parseRun(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocato
         if (valued.value.len == 0) return .{ .usage_error = valued.option.needs() };
         if (try set(arena, &run, &excludes, valued.option, valued.value)) |why| return .{ .usage_error = why };
     }
-    if (paths.items.len == 0) return .{ .usage_error = "" };
     run.paths = paths.items;
     run.excludes = excludes.items;
+    return whole(run);
+}
+
+/// `run` as a command, or what is wrong with it as a whole.
+fn whole(run: Run) Command {
+    if (run.paths.len == 0) return .{ .usage_error = "" };
+    if (run.dry_run and !run.fix) return .{ .usage_error = "--dry-run goes with --fix: it shows what --fix would write" };
     return .{ .run = run };
+}
+
+/// Sets in `run` what `arg` asks for, if it is an option that takes no
+/// value, and says whether it was.
+fn switched(run: *Run, arg: []const u8) bool {
+    const options = [_]struct { []const u8, *bool }{
+        .{ "--summary", &run.summary },
+        .{ "--fix", &run.fix },
+        .{ "--dry-run", &run.dry_run },
+    };
+    for (options) |option| {
+        if (!std.mem.eql(u8, arg, option[0])) continue;
+        option[1].* = true;
+        return true;
+    }
+    return false;
 }
 
 /// The command line of `zigdep explain` and `zigdep list`, after that word.
@@ -703,6 +821,84 @@ test "--summary says on stderr what was checked, against which Zig, and what was
     try std.testing.expectEqualStrings(try arena.print("zigdep: checked 1 file against the std in {s}, no findings\n", .{found.std_dir}), named.stderr);
 }
 
+test "--fix rewrites the renames and reports what is left; --dry-run shows the diff and writes nothing" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const before =
+        \\const std = @import("std");
+        \\pub fn f(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+        \\    _ = std.mem.indexOfScalar(u8, text, ' ');
+        \\    return std.fmt.allocPrint(gpa, "{s}", .{text});
+        \\}
+        \\
+    ;
+    const after =
+        \\const std = @import("std");
+        \\pub fn f(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+        \\    _ = std.mem.findScalar(u8, text, ' ');
+        \\    return std.fmt.allocPrint(gpa, "{s}", .{text});
+        \\}
+        \\
+    ;
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = before });
+    try tmp.dir.writeFile(io, .{ .sub_path = "clean.zig", .data = "pub fn g() void {}\n" });
+
+    const dry = try runIn(gpa, io, tmp.dir, &.{ "--fix", "--dry-run", "." });
+    defer dry.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, dry.term);
+    try std.testing.expectEqualStrings(
+        \\--- a/a.zig
+        \\+++ b/a.zig
+        \\@@ -1,5 +1,5 @@
+        \\ const std = @import("std");
+        \\ pub fn f(gpa: std.mem.Allocator, text: []const u8) ![]u8 {
+        \\-    _ = std.mem.indexOfScalar(u8, text, ' ');
+        \\+    _ = std.mem.findScalar(u8, text, ' ');
+        \\     return std.fmt.allocPrint(gpa, "{s}", .{text});
+        \\ }
+        \\
+    , dry.stdout);
+    try std.testing.expectEqualStrings("zigdep: would rewrite 1 use in 1 file, left 1 (not a rename 1)\n", dry.stderr);
+    const untouched = try tmp.dir.readFileAlloc(io, "a.zig", gpa, .limited(1 << 16));
+    defer gpa.free(untouched);
+    try std.testing.expectEqualStrings(before, untouched);
+
+    const fixed = try runIn(gpa, io, tmp.dir, &.{ "--fix", "." });
+    defer fixed.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, fixed.term);
+    try std.testing.expectEqualStrings("a.zig:4:20: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print\n", fixed.stdout);
+    try std.testing.expectEqualStrings("zigdep: rewrote 1 use in 1 file, left 1 (not a rename 1)\n", fixed.stderr);
+    const written = try tmp.dir.readFileAlloc(io, "a.zig", gpa, .limited(1 << 16));
+    defer gpa.free(written);
+    try std.testing.expectEqualStrings(after, written);
+
+    const again = try runIn(gpa, io, tmp.dir, &.{ "--fix", "." });
+    defer again.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, again.term);
+    try std.testing.expectEqualStrings("zigdep: rewrote 0 uses in 0 files, left 1 (not a rename 1)\n", again.stderr);
+
+    // Narrowed away from what is left: nothing to rewrite, nothing to report.
+    const narrowed = try runIn(gpa, io, tmp.dir, &.{ "--fix", "--only", "std.mem", "." });
+    defer narrowed.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, narrowed.term);
+    try std.testing.expectEqualStrings("zigdep: rewrote 0 uses in 0 files\n", narrowed.stderr);
+}
+
+test "parseArgs: --fix, and --dry-run with it" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try std.testing.expect(!(try parseArgs(arena, &.{"src"})).run.fix);
+    const fixing = (try parseArgs(arena, &.{ "src", "--fix" })).run;
+    try std.testing.expect(fixing.fix and !fixing.dry_run);
+    const dry = (try parseArgs(arena, &.{ "--dry-run", "--fix", "src" })).run;
+    try std.testing.expect(dry.fix and dry.dry_run);
+    try std.testing.expectEqualStrings("--dry-run goes with --fix: it shows what --fix would write", (try parseArgs(arena, &.{ "--dry-run", "src" })).usage_error);
+}
+
 test "parseArgs: explain and list" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
@@ -798,6 +994,7 @@ test {
     _ = @import("deprecated.zig");
     _ = @import("children.zig");
     _ = @import("docs.zig");
+    _ = @import("fix.zig");
     _ = @import("golden.zig");
     _ = @import("index.zig");
     _ = @import("markers.zig");

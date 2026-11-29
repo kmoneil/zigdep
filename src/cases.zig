@@ -13,6 +13,8 @@
 //! - `deprecated/`: the case compiles. A deprecated name still works; when
 //!   a later Zig removes it the case stops compiling here, which is the
 //!   signal to move it to `removed/`.
+//! - `fix/`: pairs for `--fix`, `x.zig` and the `x.fixed.zig` it becomes.
+//!   Both compile, and each ends with what is reported in it.
 //! - `removed/`: the case does not compile, and the compiler has an error
 //!   on each line a `removed` finding is expected on. That is what shows
 //!   the name is gone, and not misspelled in the case.
@@ -43,6 +45,9 @@ const root_path = "test/case_root.zig";
 const Kind = enum {
     deprecated,
     removed,
+    /// Pairs for `--fix`: `x.zig`, and `x.fixed.zig` that it becomes. Both
+    /// compile.
+    fix,
 
     fn of(path: []const u8) ?Kind {
         const end = std.mem.findAny(u8, path, "/\\") orelse return null;
@@ -111,7 +116,7 @@ test "every case under test/cases" {
 /// the check failed.
 fn reportsAsExpected(arena: Allocator, path: []const u8, source: [:0]const u8, world: *World) !?[]const u8 {
     if (Kind.of(path) == null) {
-        std.debug.print("{s}: a case is in deprecated/ or removed/, which says what the compiler must make of it\n", .{path});
+        std.debug.print("{s}: a case is in deprecated/, fix/ or removed/, which says what the compiler must make of it\n", .{path});
         return null;
     }
     const expected = expectations(arena, source) catch {
@@ -144,6 +149,61 @@ fn reportsAsExpected(arena: Allocator, path: []const u8, source: [:0]const u8, w
     return null;
 }
 
+/// A case without what it expects: up to its last `// error` or
+/// `// compile` line.
+fn bodyOf(source: []const u8) []const u8 {
+    var end = source.len;
+    var start: usize = 0;
+    while (start < source.len) {
+        const line_end = std.mem.findScalarPos(u8, source, start, '\n') orelse source.len;
+        const line = std.mem.trimEnd(u8, source[start..line_end], "\r");
+        if (std.mem.eql(u8, line, "// error") or std.mem.eql(u8, line, "// compile")) end = start;
+        start = line_end + 1;
+    }
+    return source[0..end];
+}
+
+test "every case under test/cases/fix becomes its .fixed twin, which --fix then leaves alone" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const found = try zig_env.find(gpa, arena, io, .{ .zig_exe = test_options.zig_exe });
+    var std_dir = try Io.Dir.cwd().openDir(io, found.std_dir, .{});
+    defer std_dir.close(io);
+    var index: Index = .init(gpa, .{ .dir = .{ .io = io, .dir = std_dir } });
+    defer index.deinit();
+    var world = (try World.init(arena, &index, .{ .gpa = gpa, .io = io, .zig_exe = test_options.zig_exe })).?;
+
+    var dir = try Io.Dir.cwd().openDir(io, cases_dir ++ "/fix", .{ .iterate = true });
+    defer dir.close(io);
+    var pairs: usize = 0;
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".zig") or std.mem.endsWith(u8, entry.name, ".fixed.zig")) continue;
+        pairs += 1;
+        const before = try dir.readFileAllocOptions(io, entry.name, arena, .limited(1 << 20), .of(u8), 0);
+        const twin = try arena.print("{s}.fixed.zig", .{entry.name[0 .. entry.name.len - ".zig".len]});
+        const after = dir.readFileAllocOptions(io, twin, arena, .limited(1 << 20), .of(u8), 0) catch |err| {
+            std.debug.print("{s}/fix/{s}: {t}: every fix case has a twin that it becomes\n", .{ cases_dir, twin, err });
+            return err;
+        };
+        const fixed = try check.fixSource(gpa, arena, before, &world, .{});
+        try std.testing.expectEqualStrings(bodyOf(after), bodyOf(fixed.source orelse before));
+        // Nothing more to rewrite in what it became.
+        try std.testing.expectEqual(null, (try check.fixSource(gpa, arena, after, &world, .{})).source);
+    }
+    try std.testing.expect(pairs > 0);
+}
+
+test "bodyOf: a case up to what it expects" {
+    try std.testing.expectEqualStrings("fn f() void {}\n\n", bodyOf("fn f() void {}\n\n// error\n//\n// :1:1: error: deprecated: x\n"));
+    try std.testing.expectEqualStrings("// error is no line of its own here\n", bodyOf("// error is no line of its own here\n// compile\n"));
+    try std.testing.expectEqualStrings("fn f() void {}\n", bodyOf("fn f() void {}\n"));
+}
+
 /// The name of the first function at the top of `tree` that
 /// `test/case_root.zig` does not reach: one that is not pub. A `const`
 /// that is not pub is analysed when a function uses it.
@@ -162,7 +222,7 @@ fn unanalysed(arena: Allocator, tree: *const Ast) Allocator.Error!?[]const u8 {
 /// the compiler printed, and `path` the case as the compiler was given it.
 fn compilerDisagrees(arena: Allocator, kind: Kind, expected: []const u8, path: []const u8, compiled: bool, stderr: []const u8) Allocator.Error!?[]const u8 {
     switch (kind) {
-        .deprecated => {
+        .deprecated, .fix => {
             if (compiled) return null;
             return try arena.print("the Zig compiler rejects it. A deprecated name still compiles: if this Zig removed the name, the case belongs in removed/.\n{s}", .{stderr});
         },

@@ -348,7 +348,7 @@ const Walker = struct {
         var written: std.ArrayList(u8) = .empty;
         try written.appendSlice(w.arena, path.root);
         for (path.decls[0 .. said + 1]) |id| try written.print(w.arena, ".{s}", .{w.world.index.decl(id).name});
-        try w.add(path.tokens[at - path.bound], written.items, written.items, deprecation, .exact);
+        try w.add(path.tokens[at - path.bound], written.items, written.items, deprecation, .exact, try w.rewrite(path, said, deprecation));
     }
 
     /// A finding for the name of the field access `node`, if what is left
@@ -365,7 +365,7 @@ const Walker = struct {
         const type_path = (try w.world.paths()).paths.get(receiver) orelse return;
         const item = try w.arena.print("{s}.{s}", .{ type_path, index.decl(member).name });
         const said = try w.arena.print("{s} ({s} is a {s})", .{ item, w.sourceOf(lhs), type_path });
-        try w.add(name_token, item, said, deprecation, .inferred);
+        try w.add(name_token, item, said, deprecation, .inferred, .{ .left = .inferred });
     }
 
     /// `node` as the file writes it, without parentheses around it, when
@@ -380,7 +380,7 @@ const Walker = struct {
 
     /// Appends the finding for `item`, deprecated as `deprecation` says, at
     /// `token`. `said` is `item` as the message names it.
-    fn add(w: *Walker, token: Ast.TokenIndex, item: []const u8, said: []const u8, deprecation: World.Deprecation, confidence: Confidence) Allocator.Error!void {
+    fn add(w: *Walker, token: Ast.TokenIndex, item: []const u8, said: []const u8, deprecation: World.Deprecation, confidence: Confidence, rewritten: Rewrite) Allocator.Error!void {
         const message = if (deprecation.replacement) |replacement|
             try w.arena.print("{s}, use {s}", .{ said, replacement.text })
         else if (deprecation.marker.reason) |reason|
@@ -399,7 +399,109 @@ const Walker = struct {
             .replacement = if (deprecation.replacement) |replacement| replacement.text else null,
             .removal = deprecation.marker.removal,
             .confidence = confidence,
+            .fix = switch (rewritten) {
+                .fix => |fix| fix,
+                .left => null,
+            },
+            .left = switch (rewritten) {
+                .fix => null,
+                .left => |left| left,
+            },
         });
+    }
+
+    /// What `--fix` does with a use, or why it does nothing.
+    const Rewrite = union(enum) { fix: Finding.Fix, left: Finding.Left };
+
+    /// The rewrite of `path` up to `path.decls[said]`, deprecated as
+    /// `deprecation` says, written here. One is made only for a name that
+    /// is another declaration's alias: the same value under the new name.
+    ///
+    /// As much of what the file wrote as is on the way to the new name is
+    /// kept: `mem.indexOf` becomes `mem.find` whatever `mem` is a name
+    /// for, and `std.fs.path.join` becomes `std.Io.Dir.path.join` from its
+    /// `std` on. Where nothing written leads there (`fs.path`, with `fs`
+    /// a name for `std.fs`), the whole new path is written if the module's
+    /// own name is in scope.
+    fn rewrite(w: *Walker, path: Path, said: usize, deprecation: World.Deprecation) Index.Error!Rewrite {
+        const tree = w.tree;
+        const replacement = deprecation.replacement orelse return .{ .left = .no_replacement };
+        if (!replacement.renames) return .{ .left = .not_a_rename };
+        const target = replacement.text;
+        const said_token = path.tokens[said - path.bound];
+        const end = tree.tokenStart(said_token) + tree.tokenSlice(said_token).len;
+
+        // The path each name written leads to, from the last before the
+        // deprecated one back to the name the path starts with.
+        var written = said - path.bound;
+        while (true) {
+            const token = if (written > 0) path.tokens[written - 1] else rootToken(tree, path.tokens[0]) orelse break;
+            const full = try w.fullPath(path, path.bound + written);
+            if (leads(full, target) and plain(tree, token, said_token)) {
+                // The name alone where only the name changes: what is
+                // between it and the name before, a line break say, stays.
+                if (token + 2 == said_token and target.len > full.len) {
+                    return .{ .fix = .{ .start = tree.tokenStart(said_token), .end = end, .text = target[full.len + 1 ..] } };
+                }
+                return .{ .fix = .{ .start = tree.tokenStart(token) + tree.tokenSlice(token).len, .end = end, .text = target[full.len..] } };
+            }
+            if (written == 0) break;
+            written -= 1;
+        }
+        if (try w.rewriteWhole(path, said_token, target)) |fix| return .{ .fix = fix };
+        return .{ .left = .no_name_in_scope };
+    }
+
+    /// The rewrite of all of a path up to `said_token` as `target`, a
+    /// path from its module: one to make if this file has the module in
+    /// scope under its own name, and the path starts with a name.
+    fn rewriteWhole(w: *Walker, path: Path, said_token: Ast.TokenIndex, target: []const u8) Index.Error!?Finding.Fix {
+        const tree = w.tree;
+        const root_token = rootToken(tree, path.tokens[0]) orelse return null;
+        if (!plain(tree, root_token, said_token)) return null;
+        const module = target[0 .. std.mem.findScalar(u8, target, '.') orelse target.len];
+        const bound = try w.boundTo(w.constant(module) orelse return null) orelse return null;
+        if (bound.decls.len != 0 or !std.mem.eql(u8, bound.root, module)) return null;
+        return .{
+            .start = tree.tokenStart(root_token),
+            .end = tree.tokenStart(said_token) + tree.tokenSlice(said_token).len,
+            .text = target,
+        };
+    }
+
+    /// `path` written out from its module through its first `count`
+    /// names.
+    fn fullPath(w: *Walker, path: Path, count: usize) Allocator.Error![]const u8 {
+        var full: std.ArrayList(u8) = .empty;
+        try full.appendSlice(w.arena, path.root);
+        for (path.decls[0..count]) |id| try full.print(w.arena, ".{s}", .{w.world.index.decl(id).name});
+        return full.items;
+    }
+
+    /// The identifier a path starts with, when its first name after that,
+    /// `first`, follows it directly: `std` of `std.mem`.
+    fn rootToken(tree: *const Ast, first: Ast.TokenIndex) ?Ast.TokenIndex {
+        if (first < 2) return null;
+        if (tree.tokenTag(first - 1) != .period or tree.tokenTag(first - 2) != .identifier) return null;
+        return first - 2;
+    }
+
+    /// Whether `prefix`, a path, is `path` or what `path` goes through.
+    fn leads(prefix: []const u8, path: []const u8) bool {
+        if (!std.mem.startsWith(u8, path, prefix)) return false;
+        return path.len == prefix.len or path[prefix.len] == '.';
+    }
+
+    /// Whether the tokens after `from` up to `to` are names joined by dots
+    /// and nothing else: no call's arguments, no parenthesis, that a rewrite
+    /// of the span would drop.
+    fn plain(tree: *const Ast, from: Ast.TokenIndex, to: Ast.TokenIndex) bool {
+        if (to < from or (to - from) % 2 != 0) return false;
+        var token = from + 1;
+        while (token <= to) : (token += 2) {
+            if (tree.tokenTag(token) != .period or tree.tokenTag(token + 1) != .identifier) return false;
+        }
+        return true;
     }
 
     /// The member `name` of `in` that code in the file being checked can

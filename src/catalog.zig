@@ -111,7 +111,14 @@ pub const Resolved = enum {
     none,
 };
 
-pub const Replacement = struct { text: []const u8, resolved: Resolved };
+pub const Replacement = struct {
+    text: []const u8,
+    resolved: Resolved,
+    /// The text is the path of the very declaration the marked name is an
+    /// alias of, or of a name for the very container it is a name for:
+    /// writing it in the name's place changes nothing but the name.
+    renames: bool = false,
+};
 
 /// The replacement `written` in the doc comment of `id`, as a user would
 /// write it: `find` in mem.zig is `std.mem.find`, `Allocator.print` in
@@ -133,8 +140,15 @@ pub fn replacement(arena: Allocator, index: *Index, reach: *const Reach, id: Dec
     }
     at = try publicName(index, at) orelse return as_written;
     const path = try reach.pathOf(arena, index, at) orelse return as_written;
-    if (rest.len == 0) return .{ .text = path, .resolved = .whole };
+    if (rest.len == 0) return .{ .text = path, .resolved = .whole, .renames = try sameContainer(index, id, at) };
     return .{ .text = try arena.print("{s}.{s}", .{ path, rest }), .resolved = .part };
+}
+
+/// Whether `a` and `b` are two names for one container: `std.fs.path` and
+/// `std.Io.Dir.path`, each an import of the same file.
+fn sameContainer(index: *Index, a: DeclId, b: DeclId) Index.Error!bool {
+    const container = try index.leadsTo(a) orelse return false;
+    return container == try index.leadsTo(b);
 }
 
 /// What to write in place of `id`, whose marker is `marker`. An alias is
@@ -143,7 +157,7 @@ pub fn replacement(arena: Allocator, index: *Index, reach: *const Reach, id: Dec
 /// by the name its comment gives, if it gives one.
 pub fn replacementFor(arena: Allocator, index: *Index, reach: *const Reach, id: DeclId, marker: Marker) Index.Error!?Replacement {
     if (try renamedTo(arena, index, id)) |target| {
-        if (try reach.pathOf(arena, index, target)) |path| return .{ .text = path, .resolved = .whole };
+        if (try reach.pathOf(arena, index, target)) |path| return .{ .text = path, .resolved = .whole, .renames = true };
     }
     const written = marker.replacement orelse return null;
     return try replacement(arena, index, reach, id, written);

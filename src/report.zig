@@ -53,10 +53,45 @@ pub const Finding = struct {
     /// When std says the name goes.
     removal: ?markers.Removal = null,
     confidence: ?Confidence = null,
+    /// The rewrite `--fix` makes, when it makes one.
+    fix: ?Fix = null,
+    /// Why `--fix` makes none. Null for a report about an allow comment.
+    left: ?Left = null,
 
     /// What a report is of: a rule broken, or an allow comment that
     /// suppresses nothing.
     pub const Kind = enum { deprecated, removed, allow };
+
+    /// Bytes `start` up to `end` of the source become `text`.
+    pub const Fix = struct { start: usize, end: usize, text: []const u8 };
+
+    /// Why a use is left for a person: a rewrite is made only where it
+    /// cannot change what the code means.
+    pub const Left = enum {
+        /// The type of the value it is reached through was worked out,
+        /// not looked up.
+        inferred,
+        /// `zig fmt` rewrites two of them, and the third takes a choice.
+        builtin,
+        /// std names nothing to write in its place.
+        no_replacement,
+        /// What replaces it is another declaration, not this one under a
+        /// new name: its arguments or its result may differ.
+        not_a_rename,
+        /// The new name is in another part of std, and the file has no
+        /// name in scope to write it from.
+        no_name_in_scope,
+
+        pub fn text(left: Left) []const u8 {
+            return switch (left) {
+                .inferred => "reached through a value",
+                .builtin => "a builtin function",
+                .no_replacement => "no replacement named",
+                .not_a_rename => "not a rename",
+                .no_name_in_scope => "no name in scope for the new path",
+            };
+        }
+    };
 
     /// The rule an allow comment would name to suppress it. None for a
     /// report about an allow comment, which nothing can suppress.
@@ -141,6 +176,8 @@ const Entry = struct {
     /// The Zig version the name was deprecated in: not known yet.
     since: ?[]const u8 = null,
     confidence: ?Confidence = null,
+    /// Whether `--fix` rewrites it.
+    fixable: bool = false,
     message: []const u8,
     hint: ?[]const u8 = null,
 };
@@ -182,6 +219,7 @@ pub const Out = struct {
             .replacement = f.replacement,
             .removal = f.removal,
             .confidence = f.confidence,
+            .fixable = f.fix != null,
             .message = f.message,
             .hint = f.hint,
         });
@@ -275,6 +313,7 @@ pub fn writeSample(gpa: Allocator, w: *Writer, format: Format, path: []const u8,
             .item = "std.mem.indexOf",
             .replacement = "std.mem.find",
             .confidence = .exact,
+            .fix = .{ .start = index_of, .end = index_of + "indexOf".len, .text = "find" },
         });
         const mode = std.mem.find(u8, source, "Mode").?;
         try out.finding(path, location(source, mode), .{
@@ -329,15 +368,15 @@ test "Out: github workflow commands, escaped" {
 test "Out: one JSON array, an object per report" {
     try expectFormat(.json, "src/a.zig", sample,
         \\[
-        \\{"path":"src/a.zig","line":1,"column":19,"rule":"deprecated","item":"std.mem.indexOf","replacement":"std.mem.find","removal":null,"since":null,"confidence":"exact","message":"std.mem.indexOf, use std.mem.find","hint":null},
-        \\{"path":"src/a.zig","line":2,"column":14,"rule":"deprecated","item":"std.Mode","replacement":null,"removal":{"when":"after","version":"0.18.0"},"since":null,"confidence":"exact","message":"std.Mode: 100% gone, soon","hint":"to be removed after 0.18.0"},
-        \\{"path":"src/a.zig","line":1,"column":1,"rule":"allow","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"message":"names no rule, so it suppresses nothing","hint":"write it, then"}
+        \\{"path":"src/a.zig","line":1,"column":19,"rule":"deprecated","item":"std.mem.indexOf","replacement":"std.mem.find","removal":null,"since":null,"confidence":"exact","fixable":true,"message":"std.mem.indexOf, use std.mem.find","hint":null},
+        \\{"path":"src/a.zig","line":2,"column":14,"rule":"deprecated","item":"std.Mode","replacement":null,"removal":{"when":"after","version":"0.18.0"},"since":null,"confidence":"exact","fixable":false,"message":"std.Mode: 100% gone, soon","hint":"to be removed after 0.18.0"},
+        \\{"path":"src/a.zig","line":1,"column":1,"rule":"allow","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"fixable":false,"message":"names no rule, so it suppresses nothing","hint":"write it, then"}
         \\]
         \\
     );
     try expectFormat(.json, "src/bad.zig", "fn f( {}\n",
         \\[
-        \\{"path":"src/bad.zig","line":1,"column":7,"rule":"error","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"message":"expected type expression, found '{'","hint":null}
+        \\{"path":"src/bad.zig","line":1,"column":7,"rule":"error","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"fixable":false,"message":"expected type expression, found '{'","hint":null}
         \\]
         \\
     );

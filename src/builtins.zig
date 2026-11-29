@@ -139,6 +139,7 @@ pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayL
             .item = row.name,
             .replacement = row.use,
             .confidence = .exact,
+            .left = .builtin,
         });
     }
 }

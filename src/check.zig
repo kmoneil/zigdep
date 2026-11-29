@@ -8,6 +8,7 @@ const Writer = std.Io.Writer;
 const allow = @import("allow.zig");
 const builtins = @import("builtins.zig");
 const deprecated = @import("deprecated.zig");
+const fix_zig = @import("fix.zig");
 const Index = @import("index.zig").Index;
 const markers = @import("markers.zig");
 const report = @import("report.zig");
@@ -86,6 +87,56 @@ pub fn checkSource(gpa: Allocator, path: []const u8, source: [:0]const u8, world
         written += 1;
     }
     return written;
+}
+
+/// What `--fix` makes of one file.
+pub const Fixed = struct {
+    /// The file's text with the rewrites made. Null when there is none to
+    /// make.
+    source: ?[:0]const u8 = null,
+    /// The rewrites, in source order.
+    fixes: []const Finding.Fix = &.{},
+    /// How many uses are left as they are, by why.
+    left: std.EnumArray(Finding.Left, usize) = .initFill(0),
+};
+
+pub const FixError = Index.Error || error{
+    /// The text with the rewrites made does not parse, or a check of it
+    /// finds a use it would rewrite again: a rewrite went wrong, and the
+    /// file is best left alone.
+    FixDidNotHold,
+};
+
+/// The rewrites `--fix` makes in `source`, among what `only` takes, and
+/// the text they give, checked to parse and to need none of them again.
+/// Allocated with `arena`; `gpa` holds the trees while they are read.
+pub fn fixSource(gpa: Allocator, arena: Allocator, source: [:0]const u8, world: *World, only: Only) FixError!Fixed {
+    var fixed: Fixed = .{};
+    var fixes: std.ArrayList(Finding.Fix) = .empty;
+    {
+        var tree = try Ast.parse(gpa, source, .{});
+        defer tree.deinit(gpa);
+        // A file that does not parse is the check's to report.
+        if (tree.errors.len > 0) return fixed;
+        for (try findings(arena, &tree, world)) |finding| {
+            if (!only.takes(finding)) continue;
+            if (finding.fix) |fix| {
+                try fixes.append(arena, fix);
+            } else if (finding.left) |left| fixed.left.getPtr(left).* += 1;
+        }
+    }
+    if (fixes.items.len == 0) return fixed;
+    const rewritten = try fix_zig.apply(arena, source, fixes.items);
+
+    var tree = try Ast.parse(gpa, rewritten, .{});
+    defer tree.deinit(gpa);
+    if (tree.errors.len > 0) return error.FixDidNotHold;
+    for (try findings(arena, &tree, world)) |finding| {
+        if (finding.fix != null and only.takes(finding)) return error.FixDidNotHold;
+    }
+    fixed.source = rewritten;
+    fixed.fixes = fixes.items;
+    return fixed;
 }
 
 /// Runs every rule over `tree` and returns the findings no allow comment

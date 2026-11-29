@@ -58,6 +58,9 @@ is `null`.
 - `confidence`: `exact` when every name in the path was looked up in the
   standard library read; `inferred` when the type of a value on the way was
   worked out from the file. `null` for `allow` and `error`.
+- `fixable`: whether `zigdep --fix` rewrites this use: only a name that is
+  the same declaration under a new name, written where the file has a name
+  to write the new path from.
 - `message`: the report's text, as the text form has it after the rule.
 - `hint`: the second line of the text form, or `null`.
 
