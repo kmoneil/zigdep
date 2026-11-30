@@ -1256,8 +1256,9 @@ test "--diff: the edges of what git can show, each read for the lines it changed
     const files = [_]struct { path: []const u8, before: []const u8, after: []const u8 }{
         // git takes it for binary: `-diff` in .gitattributes.
         .{ .path = "bin.zig", .before = std_line, .after = std_line ++ "pub const a = std.mem.indexOf;\n" },
-        // git takes it for binary: a NUL byte. It no longer parses.
-        .{ .path = "nul.zig", .before = "pub fn f() void {}\n", .after = "pub fn f() void {}\nconst s = \"\x00\";\n" },
+        // git takes it for binary: a NUL byte. It no longer parses. (Not
+        // nul.zig: Windows takes NUL, whatever its extension, for a device.)
+        .{ .path = "nulbyte.zig", .before = "pub fn f() void {}\n", .after = "pub fn f() void {}\nconst s = \"\x00\";\n" },
         // A deleted line that says `zigdep:` but is no allow comment.
         .{ .path = "label.zig", .before = std_line ++ "const label = \"zigdep: allow deprecated why\";\nconst a = std.mem.indexOf;\n", .after = std_line ++ "const a = std.mem.indexOf;\n" },
         .{ .path = "a b.zig", .before = std_line, .after = std_line ++ "pub const b = std.mem.lastIndexOf;\n" },
@@ -1286,7 +1287,7 @@ test "--diff: the edges of what git can show, each read for the lines it changed
         \\bin.zig:2:23: deprecated: std.mem.indexOf, use std.mem.find
         \\new.zig:3:25: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
         \\notes.txt:2:23: deprecated: std.mem.indexOf, use std.mem.find
-        \\nul.zig:2:11: error: expected expression, found 'invalid token'
+        \\nulbyte.zig:2:11: error: expected expression, found 'invalid token'
         \\sub/c.zig:2:23: deprecated: std.mem.indexOfAny, use std.mem.findAny
         \\
     , top.stdout);
