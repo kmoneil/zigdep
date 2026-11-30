@@ -83,19 +83,25 @@ pub const Reach = struct {
     /// a marked name leads to for `later` when there is one.
     fn spread(reach: *Reach, arena: Allocator, index: *Index, next: *usize, later: ?*std.ArrayList(DeclId)) Index.Error!void {
         while (next.* < reach.order.items.len) : (next.* += 1) {
-            const at = reach.order.items[next.*];
-            const prefix = reach.paths.get(at).?;
-            for (index.container(at).order) |id| {
-                const d = index.decl(id);
-                if (!d.is_pub or d.kind == .field) continue;
-                if (later) |list| if (try marked(arena, index, id)) {
-                    try list.append(arena, id);
-                    continue;
-                };
-                const to = try index.leadsTo(id) orelse continue;
-                if (reach.paths.contains(to)) continue;
-                try reach.add(arena, to, try arena.print("{s}.{s}", .{ prefix, d.name }));
+            try reach.from(arena, index, reach.order.items[next.*], later);
+        }
+    }
+
+    /// Adds the containers the pub names of `at` lead to, by their path
+    /// through it. With `later`, a marked name is put there instead, to be
+    /// followed once the rest are.
+    fn from(reach: *Reach, arena: Allocator, index: *Index, at: ContainerId, later: ?*std.ArrayList(DeclId)) Index.Error!void {
+        const prefix = reach.paths.get(at).?;
+        for (index.container(at).order) |id| {
+            const d = index.decl(id);
+            if (!d.is_pub or d.kind == .field) continue;
+            if (later != null and try marked(arena, index, id)) {
+                try later.?.append(arena, id);
+                continue;
             }
+            const to = try index.leadsTo(id) orelse continue;
+            if (reach.paths.contains(to)) continue;
+            try reach.add(arena, to, try arena.print("{s}.{s}", .{ prefix, d.name }));
         }
     }
 
@@ -180,15 +186,21 @@ fn namesContainer(index: *Index, id: DeclId) Index.Error!bool {
         if (d.kind != .constant) return false;
         const tree = &index.fileOf(at).tree;
         const init_node = (tree.fullVarDecl(d.node) orelse return false).ast.init_node.unwrap() orelse return false;
-        var buffer: [2]std.zig.Ast.Node.Index = undefined;
-        if (tree.fullContainerDecl(&buffer, init_node) != null) return true;
-        switch (tree.nodeTag(init_node)) {
-            .builtin_call_two, .builtin_call_two_comma => if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(init_node)), "@import")) return true,
-            else => {},
-        }
+        if (isContainer(tree, init_node)) return true;
         at = try index.aliasOf(at) orelse return false;
     }
     return false;
+}
+
+/// Whether the expression `node` is a container as it is: one written
+/// out, or an `@import`.
+fn isContainer(tree: *const std.zig.Ast, node: std.zig.Ast.Node.Index) bool {
+    var buffer: [2]std.zig.Ast.Node.Index = undefined;
+    if (tree.fullContainerDecl(&buffer, node) != null) return true;
+    return switch (tree.nodeTag(node)) {
+        .builtin_call_two, .builtin_call_two_comma => std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@import"),
+        else => false,
+    };
 }
 
 /// What to write in place of `id`, whose marker is `marker`. An alias is
