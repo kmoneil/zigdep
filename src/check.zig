@@ -488,6 +488,28 @@ test "--zig: what a release of the history has, read with another std" {
     );
 }
 
+/// `fixSource` over `source`, every allocation from `gpa`, for
+/// `checkAllAllocationFailures`: two uses rewritten, then the pass that
+/// finds none left.
+fn fixAll(gpa: Allocator, source: [:0]const u8) !void {
+    var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text =
+        \\/// Deprecated in favor of `find`.
+        \\pub const indexOf = find;
+        \\pub fn find() void {}
+        \\
+    }} });
+    defer index.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    var world = try World.init(arena_state.allocator(), &index, null) orelse return error.TestUnexpectedResult;
+    const fixed = try fixSource(gpa, arena_state.allocator(), source, &world, .{});
+    if (fixed.rewritten != 2) return error.TestUnexpectedResult;
+}
+
+test "fixSource: no allocation that fails leaves memory behind" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, fixAll, .{"const std = @import(\"std\");\nconst a = std.indexOf;\nconst b = std.indexOf;\n"});
+}
+
 test "--zig: the overlay is the judged release's, not the std read's" {
     const history_zig = @import("history.zig");
     const gpa = std.testing.allocator;

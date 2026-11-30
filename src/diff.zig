@@ -492,6 +492,37 @@ fn mapped(fixes: []const Fix, at: usize, side: enum { start, end }) usize {
     return at + grown - shrunk;
 }
 
+/// `parsePatch` over `patch`, every allocation from `gpa`, for
+/// `checkAllAllocationFailures`.
+fn readPatch(gpa: Allocator, patch: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    var files: std.StringHashMapUnmanaged(Lines) = .empty;
+    try parsePatch(arena_state.allocator(), patch, &files);
+    if (files.count() != 2) return error.TestUnexpectedResult;
+}
+
+test "parsePatch: no allocation that fails leaves memory behind" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, readPatch, .{
+        \\diff --git a/a.zig b/a.zig
+        \\--- a/a.zig
+        \\+++ b/a.zig
+        \\@@ -3 +3 @@
+        \\-    // zigdep: allow deprecated kept for 0.16
+        \\+    x();
+        \\@@ -10,0 +11,2 @@
+        \\+one
+        \\+two
+        \\diff --git a/b c.zig b/b c.zig
+        \\--- a/b c.zig
+        \\+++ b/b c.zig
+        \\@@ -1 +1 @@
+        \\-a
+        \\+b
+        \\
+    });
+}
+
 test "parsePatch: the lines each file added or changed, and what a deleted allow comment excused" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

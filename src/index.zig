@@ -578,7 +578,11 @@ pub const Index = struct {
         // A std of another Zig than the parser's: mended (mend.zig). A
         // project's file is as its author wrote it.
         if (tree.errors.len > 0 and !in_project) {
-            if (try mend.mend(arena, text, if (index.tolerant) .all else .keeping_names)) |mended| {
+            const mended_text = mend.mend(arena, text, if (index.tolerant) .all else .keeping_names) catch |err| {
+                tree.deinit(gpa);
+                return err;
+            };
+            if (mended_text) |mended| {
                 tree.deinit(gpa);
                 tree = try Ast.parse(gpa, mended, .{});
                 if (tree.errors.len == 0) index.mended += 1;
@@ -1291,6 +1295,32 @@ test "open: a checked file's names lead into std, and the files beside it are no
     const run = (try index.typeOf(index.member(inner, "run").?)).?;
     try std.testing.expectEqual(run, (try index.typeOf(index.member(file, "make").?)).?);
     try std.testing.expectEqual(run, (try typeOfPath(&index, root, "Build.addRun")).?);
+}
+
+/// Reads the std `files` and asks a name of the file mended, with `gpa`,
+/// for `checkAllAllocationFailures`.
+fn readMended(gpa: Allocator, files: []const Source.MemoryFile) !void {
+    var index: Index = .init(gpa, .{ .memory = files });
+    defer index.deinit();
+    const root = try index.addModule("std", "std.zig") orelse return error.TestUnexpectedResult;
+    const mem = try index.leadsTo(index.member(root, "mem").?) orelse return error.TestUnexpectedResult;
+    if (index.member(mem, "find") == null) return error.TestUnexpectedResult;
+}
+
+test "a file read mended: no allocation that fails leaves memory behind" {
+    const gpa = std.testing.allocator;
+    // Large, so that mend's copy of it is an allocation of its own, which
+    // once came after the first tree and left it unfreed.
+    var mem: std.ArrayList(u8) = .empty;
+    defer mem.deinit(gpa);
+    try mem.appendSlice(gpa, "pub const Bits = bitpack struct(u8) { a: u8 };\npub fn find() void {}\n");
+    for (0..8192) |_| try mem.appendSlice(gpa, "// a line of a long file, read and copied whole\n");
+    try mem.append(gpa, 0);
+    const files = [_]Source.MemoryFile{
+        .{ .path = "std.zig", .text = "pub const mem = @import(\"mem.zig\");\n" },
+        .{ .path = "mem.zig", .text = mem.items[0 .. mem.items.len - 1 :0] },
+    };
+    try std.testing.checkAllAllocationFailures(gpa, readMended, .{&files});
 }
 
 test "a std file a newer Zig wrote is read mended; one with a usingnamespace is not" {
