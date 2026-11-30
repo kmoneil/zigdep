@@ -613,7 +613,8 @@ fn judge(arena: std.mem.Allocator, io: Io, world: *World, run: Run, found: zig_e
 /// dev build of it. Null, having said which it has, when it has none.
 fn releaseFor(table: history.Table, version: []const u8, from_zon: bool) ?u8 {
     if (history.releaseNamed(table, version)) |release| return release;
-    if (from_zon) if (history.releaseOf(table, check.parseVersion(version))) |release| return release;
+    // A version that does not parse is no release: not the newest.
+    if (from_zon) if (check.parseVersion(version)) |parsed| if (history.releaseOf(table, parsed)) |release| return release;
     std.debug.print("zigdep: {s} {s}: the history this zigdep embeds has no such release. It has ", .{ if (from_zon) "build.zig.zon's minimum_zig_version" else "--zig", version });
     for (table.releases, 0..) |name, i| std.debug.print("{s}{s}", .{ if (i == 0) "" else ", ", name });
     std.debug.print(". For any other Zig, name its standard library with --zig-lib-dir.\n", .{});
@@ -635,16 +636,26 @@ fn sayJudged(world: *const World, found: zig_env.Found, from_zon: bool) void {
 }
 
 /// The `minimum_zig_version` of the build.zig.zon in the current
-/// directory, if there is one that has it.
+/// directory, if there is one that has it. Read as ZON, so a comment that
+/// names the field is not it; a zon that does not parse has none.
 fn zonVersion(arena: std.mem.Allocator, io: Io) !?[]const u8 {
-    const text = Io.Dir.cwd().readFileAlloc(io, "build.zig.zon", arena, .limited(1 << 20)) catch |err| switch (err) {
+    const text = Io.Dir.cwd().readFileAllocOptions(io, "build.zig.zon", arena, .limited(1 << 20), .of(u8), 0) catch |err| switch (err) {
         error.OutOfMemory, error.Canceled => |e| return e,
         else => return null,
     };
-    const at = std.mem.find(u8, text, ".minimum_zig_version") orelse return null;
-    const open = std.mem.findScalarPos(u8, text, at, '"') orelse return null;
-    const close = std.mem.findScalarPos(u8, text, open + 1, '"') orelse return null;
-    return text[open + 1 .. close];
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    const zon = std.zon.parse.fromSlice(struct { minimum_zig_version: ?[]const u8 = null }, .{
+        // Its scratch too: a run reads one zon, once.
+        .gpa = arena,
+        .arena = arena,
+        .source = text,
+        .diagnostics = &diagnostics,
+        .ignore_unknown_fields = true,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        error.ParseZon => return null,
+    };
+    return zon.minimum_zig_version;
 }
 
 /// The Zig release the code is judged against, for JSON: `--zig`'s, or
@@ -2251,4 +2262,29 @@ test "no zig found: judged against build.zig.zon's release by the history alone,
     defer named.deinit(gpa);
     try std.testing.expectEqualStrings("a.zig:3:13: deprecated: std.mem.split, use std.mem.splitSequence\n", named.stdout);
     try std.testing.expectEqualStrings("zigdep: checked 1 file against Zig 0.12.0 as zigdep's history has it, with no zig found and no standard library read, 1 finding (deprecated 1)\n", named.stderr);
+
+    // The zon is read as ZON: a comment that names the field is not it.
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data =
+        \\.{
+        \\    .name = .x,
+        \\    // .minimum_zig_version = "0.11.0" was the first we built with
+        \\    .minimum_zig_version = "0.16.0",
+        \\    .version = "0.0.0",
+        \\    .dependencies = .{ .y = .{ .url = "git+https://example.invalid/y#0", .hash = "y-0.0.0-x", .lazy = true } },
+        \\    .paths = .{""},
+        \\}
+        \\
+    });
+    const commented = try runWith(gpa, io, tmp.dir, &.{"a.zig"}, &environment);
+    defer commented.deinit(gpa);
+    try std.testing.expectEqualStrings(zon.stdout, commented.stdout);
+    try std.testing.expectEqualStrings(zon.stderr, commented.stderr);
+
+    // A version that is no release is not taken for the newest.
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .x, .version = \"0.0.0\", .minimum_zig_version = \"abc\", .paths = .{\"\"} }\n" });
+    const bad = try runWith(gpa, io, tmp.dir, &.{"a.zig"}, &environment);
+    defer bad.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, bad.term);
+    try std.testing.expectEqualStrings("", bad.stdout);
+    try std.testing.expect(std.mem.startsWith(u8, bad.stderr, "zigdep: build.zig.zon's minimum_zig_version abc: the history this zigdep embeds has no such release. It has 0.11.0, "));
 }
