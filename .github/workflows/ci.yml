@@ -1,0 +1,161 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# The workflow only reads the repository.
+permissions:
+  contents: read
+
+# A newer push to a pull request supersedes its older runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# setup-zig is given no version anywhere here, so every job installs the Zig
+# build.zig.zon names as minimum_zig_version: the one pin, which each tag
+# carries, so a release names the Zig that rebuilds it.
+
+jobs:
+  check:
+    name: format
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      # The paths are build.zig's, which `zig build test` checks too.
+      - name: zig fmt
+        run: zig build fmt
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      # zigvet and gnarl, which `zig build test` runs: one release of each,
+      # pinned with its checksums in the script.
+      - name: install zigvet
+        shell: bash
+        run: bash scripts/install-zigvet.sh
+      - name: install gnarl
+        shell: bash
+        run: bash scripts/install-gnarl.sh
+      # Unit tests and the case corpus, which also compiles every case, the
+      # golden list, then zigdep and zigvet over src/, gnarl's complexity
+      # check and zig fmt --check.
+      - name: zig build test
+        run: zig build test --summary all
+
+  # The released binaries are built safe; fast is how a consuming repo may
+  # build it from source.
+  release-modes:
+    name: release (${{ matrix.optimize }})
+    strategy:
+      fail-fast: false
+      matrix:
+        optimize: [safe, fast]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: install zigvet
+        shell: bash
+        run: bash scripts/install-zigvet.sh
+      - name: install gnarl
+        shell: bash
+        run: bash scripts/install-gnarl.sh
+      - name: zig build test
+        run: zig build test -Doptimize=${{ matrix.optimize }} --summary all
+
+  # Every binary a release carries, built on every change, so a tag never
+  # finds a target that does not build.
+  targets:
+    name: release targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: zig build release
+        run: zig build release && ls -l zig-out/release
+      # zigdep packed as `zig fetch` packs it, only what build.zig.zon's
+      # .paths lists, built as a dependency of an empty project, and its
+      # step run as docs/ci.md shows it.
+      - name: builds as a dependency
+        run: bash scripts/dependency-build.sh
+
+  # The history zigdep embeds, src/history.bin, is read from the std of
+  # every release tools/zig-versions.zon pins. This fetches them, each
+  # tarball checked against its pinned SHA-256, and fails when the
+  # committed table is not what they give. The tarballs (about 230 MB) are
+  # cached by the manifest, so ziglang.org is asked once per change to it.
+  history:
+    name: history matches its sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: _std/.tarballs
+          key: zig-std-${{ hashFiles('tools/zig-versions.zon') }}
+      - name: fetch every release's std
+        run: tools/fetch-std
+      - name: zig build history-check
+        run: zig build history-check
+
+  # A release binary is the same bytes wherever it is built, so anyone can
+  # rebuild one from its tag and match SHA256SUMS: built here on Linux and
+  # on macOS, from different checkout paths and empty caches, then compared.
+  reproducible-build:
+    name: reproducible build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          use-cache: false
+      - name: zig build release
+        run: zig build release && cd zig-out/release && shasum -a 256 zigdep-* > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sums-${{ matrix.os }}
+          path: zig-out/release/SHA256SUMS
+
+  # Runs when a build failed too, and fails then: a check that is skipped
+  # would pass.
+  reproducible:
+    name: reproducible
+    needs: reproducible-build
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: both builds finished
+        if: needs.reproducible-build.result != 'success'
+        run: |
+          echo "a reproducible build did not finish: ${{ needs.reproducible-build.result }}" >&2
+          exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sums-*
+          path: sums
+      - name: the same bytes on Linux and macOS
+        run: diff sums/sums-ubuntu-latest/SHA256SUMS sums/sums-macos-latest/SHA256SUMS && echo "every release binary matches"
