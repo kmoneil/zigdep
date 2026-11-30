@@ -90,6 +90,12 @@ pub const Finding = struct {
         /// The name is not in the standard library read: `--zig` judged
         /// it against a release that has it.
         not_read,
+        /// What replaces it depends on the kind of type it is given, which
+        /// the file does not say: `std.meta.fieldNames(T)`.
+        kind_unknown,
+        /// The rewrite would take out a use of a name local to the
+        /// function, and with its last use Zig rejects the file.
+        local_name,
 
         /// Why, as `--fix`'s line on stderr says it.
         pub fn text(left: Left) []const u8 {
@@ -101,6 +107,8 @@ pub const Finding = struct {
                 .no_name_in_scope => "no name in scope for the new path",
                 .removed => "gone from this Zig",
                 .not_read => "not in the standard library read",
+                .kind_unknown => "the kind of type not known",
+                .local_name => "a local name it would leave unused",
             };
         }
     };

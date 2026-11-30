@@ -44,6 +44,7 @@ const Ast = std.zig.Ast;
 const Node = Ast.Node;
 const Allocator = std.mem.Allocator;
 
+const catalog = @import("catalog.zig");
 const children = @import("children.zig");
 const index_zig = @import("index.zig");
 const Index = index_zig.Index;
@@ -767,11 +768,7 @@ const Walker = struct {
     fn rewrite(w: *Walker, path: Path, said: usize, site: Node.Index, deprecation: World.Deprecation) Index.Error!Rewrite {
         const tree = w.tree;
         const replacement = deprecation.replacement orelse return .{ .left = .no_replacement };
-        if (!replacement.renames) {
-            const method = replacement.method orelse return .{ .left = .not_a_rename };
-            if (try w.rewriteCall(path, said, site, method)) |fix| return .{ .fix = fix };
-            return .{ .left = .not_a_rename };
-        }
+        if (!replacement.renames) return w.rewriteOther(path, said, site, replacement);
         const target = replacement.text;
         const said_token = path.tokens[said - path.bound];
         const end = tree.tokenStart(said_token) + tree.tokenSlice(said_token).len;
@@ -793,8 +790,48 @@ const Walker = struct {
             if (written == 0) break;
             written -= 1;
         }
-        if (try w.rewriteWhole(path, said_token, target)) |fix| return .{ .fix = fix };
-        return .{ .left = .no_name_in_scope };
+        return w.unlessLocal(site, try w.rewriteWhole(path, said_token, target) orelse return .{ .left = .no_name_in_scope });
+    }
+
+    /// The rewrite of a use whose replacement is another declaration: one
+    /// is made only where the call means the same, written another way.
+    fn rewriteOther(w: *Walker, path: Path, said: usize, site: Node.Index, replacement: catalog.Replacement) Index.Error!Rewrite {
+        // What its own body reads, by the kind of type it is given.
+        if (std.mem.eql(u8, try w.fullPath(path, said + 1), "std.meta.fieldNames")) {
+            return w.unlessLocal(site, try w.rewriteFieldNames(site) orelse return .{ .left = .kind_unknown });
+        }
+        const method = replacement.method orelse return .{ .left = .not_a_rename };
+        return w.unlessLocal(site, try w.rewriteCall(path, said, site, method) orelse return .{ .left = .not_a_rename });
+    }
+
+    /// `fix`, which takes out the name `site` starts at, unless that name
+    /// is local to the function: a block's `const`, a parameter, a
+    /// capture. The use taken out may be its last, and Zig rejects a local
+    /// constant nothing uses. One of a container may go unused.
+    fn unlessLocal(w: *const Walker, site: Node.Index, fix: Finding.Fix) Rewrite {
+        const token = w.tree.firstToken(site);
+        if (w.tree.tokenTag(token) != .identifier) return .{ .fix = fix };
+        const name = index_zig.identifier(w.tree, token);
+        if (w.lookup(name) != null and w.world.index.lookup(w.here(), name) == null) return .{ .left = .local_name };
+        return .{ .fix = fix };
+    }
+
+    /// The rewrite of `std.meta.fieldNames(T)`, the call at `site`, as what
+    /// its own body reads for T's kind: `@typeInfo(T).@"enum".field_names`.
+    /// Null when the file does not say what kind T is: a parameter, an
+    /// error set, a type from elsewhere.
+    fn rewriteFieldNames(w: *Walker, site: Node.Index) Index.Error!?Finding.Fix {
+        const tree = w.tree;
+        var buffer: [1]Node.Index = undefined;
+        const call = tree.fullCall(&buffer, site) orelse return null;
+        if (call.ast.params.len != 1) return null;
+        const argument = call.ast.params[0];
+        const kind = w.world.index.kindOf(try w.typeAt(argument) orelse return null) orelse return null;
+        return .{
+            .start = tree.tokenStart(tree.firstToken(call.ast.fn_expr)),
+            .end = tree.tokenStart(tree.lastToken(site)) + 1,
+            .text = try w.arena.print("@typeInfo({s}).@\"{s}\".field_names", .{ tree.getNodeSource(argument), kind }),
+        };
     }
 
     /// The rewrite of all of a path up to `said_token` as `target`, a

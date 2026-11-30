@@ -15,7 +15,10 @@ The README shows each of these in short; this is the whole of it.
   becomes `gpa.print(f, args)`;
 - `@intFromFloat`, which the language reference says is `@trunc`: it
   becomes `@trunc`, and around `@floor`, `@ceil`, `@round` or `@trunc` it
-  goes, as they give an integer where the result is one.
+  goes, as they give an integer where the result is one;
+- `std.meta.fieldNames(T)`, where the file says what kind of type `T` is:
+  it becomes what its own body reads, `@typeInfo(T).@"enum".field_names`
+  for an enum, and the same for a struct or a union.
 
 It then reports what is left, and says on stderr how many it rewrote and
 how many it left, by why:
@@ -30,6 +33,9 @@ zigdep: rewrote 212 uses in 40 files, left 3 (reached through a value 2, no repl
 Left for a person:
 
 - a replacement that is another declaration;
+- a rewrite that would take out a use of a name local to the function
+  (`const fmt = std.fmt;` in a block), which may be its last: Zig rejects
+  a local constant nothing uses;
 - a member reached through a value;
 - `@intFromEnum` and `@enumFromInt`, which `zig fmt` rewrites;
 - a use under an allow comment.

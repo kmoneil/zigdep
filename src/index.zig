@@ -253,6 +253,22 @@ pub const Index = struct {
         return index.decls.items[@backingInt(id)];
     }
 
+    /// What kind of container `id` is, as `@typeInfo` names it: `struct`
+    /// for a file. Null for an opaque, which has no fields.
+    pub fn kindOf(index: *const Index, id: ContainerId) ?[]const u8 {
+        const c = index.container(id);
+        if (c.node == .root) return "struct";
+        const tree = index.treeOf(id);
+        var buffer: [2]Node.Index = undefined;
+        const full = tree.fullContainerDecl(&buffer, c.node) orelse return null;
+        return switch (tree.tokenTag(full.ast.main_token)) {
+            .keyword_struct => "struct",
+            .keyword_enum => "enum",
+            .keyword_union => "union",
+            else => null,
+        };
+    }
+
     /// The container `id` is.
     pub fn container(index: *const Index, id: ContainerId) *const Container {
         return index.containers.items[@backingInt(id)];
