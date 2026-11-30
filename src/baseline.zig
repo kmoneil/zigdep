@@ -18,6 +18,7 @@ const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 
 const Finding = @import("report.zig").Finding;
+const walk = @import("walk.zig");
 
 pub const file_name = "deprecated.baseline";
 
@@ -55,6 +56,8 @@ pub const Baseline = struct {
             // uses than that, and held to it no sum of counts can overflow.
             const count = std.fmt.parseInt(u32, fields.next() orelse return error.BadBaseline, 10) catch return error.BadBaseline;
             if (fields.next() != null or path.len == 0 or item.len == 0 or count == 0) return error.BadBaseline;
+            // Each file and name once: of two counts, neither is the one.
+            if (baseline.held(path, item) != 0) return error.BadBaseline;
             try baseline.set(arena, path, item, count);
         }
         return baseline;
@@ -89,14 +92,17 @@ pub const Baseline = struct {
         }
     }
 
-    /// A path or a name the file's form cannot hold, if there is one: one
-    /// with a tab or a line break, which split it, or a path starting with
-    /// `#`, which would be read back as a comment.
-    pub fn unwritable(baseline: *const Baseline) ?[]const u8 {
+    /// A path or a name the file cannot hold, if there is one, and why: one
+    /// with a tab or a line break, which split it; a path starting with `#`,
+    /// which would be read back as a comment; and one outside the current
+    /// directory, where the baseline is read, which no run elsewhere names.
+    pub fn unwritable(baseline: *const Baseline) ?struct { name: []const u8, why: []const u8 } {
         for (baseline.files.keys(), baseline.files.values()) |path, file| {
-            if (path[0] == '#' or std.mem.findAny(u8, path, "\t\r\n") != null) return path;
+            if (std.mem.findAny(u8, path, "\t\r\n") != null) return .{ .name = path, .why = "has a tab or a line break in it" };
+            if (path[0] == '#') return .{ .name = path, .why = "starts with #, so would read as a comment" };
+            if (std.Io.Dir.path.isAbsolute(path) or walk.leaves(path)) return .{ .name = path, .why = "is outside the current directory, where the baseline is read" };
             for (file.keys()) |item| {
-                if (std.mem.findAny(u8, item, "\t\r\n") != null) return item;
+                if (std.mem.findAny(u8, item, "\t\r\n") != null) return .{ .name = item, .why = "has a tab or a line break in it" };
             }
         }
         return null;
@@ -147,6 +153,9 @@ pub const Run = struct {
     seen: Baseline = .{},
     /// More uses than held, in the order met.
     over: std.ArrayList(Change) = .empty,
+    /// The current directory's own path, where the baseline is: a file
+    /// named whole under it is held by its path from here.
+    here: ?[]const u8 = null,
 
     pub const Mode = enum {
         /// Pass over what the baseline holds.
@@ -161,7 +170,7 @@ pub const Run = struct {
     /// all of them, since which are the new ones no count can say.
     pub fn take(run: *Run, path: []const u8, findings: []const Finding) Allocator.Error![]const Finding {
         const arena = run.arena;
-        const key = try arena.dupe(u8, path);
+        const key = try run.keyOf(path);
         var counts: Counts = .empty;
         for (findings) |finding| {
             const item = heldItem(finding) orelse continue;
@@ -181,15 +190,29 @@ pub const Run = struct {
                 continue;
             };
             if (run.mode == .update) continue;
-            if (counts.get(item).? > run.held.held(path, item)) try kept.append(arena, finding);
+            if (counts.get(item).? > run.held.held(key, item)) try kept.append(arena, finding);
         }
         if (run.mode == .check) {
             for (counts.keys(), counts.values()) |item, now| {
-                const was = run.held.held(path, item);
+                const was = run.held.held(key, item);
                 if (now > was) try run.over.append(arena, .{ .path = key, .item = item, .now = now, .held = was });
             }
         }
         return kept.items;
+    }
+
+    /// The key the baseline holds the file at `path` by: its path from the
+    /// current directory, however it was named, where it is under it.
+    fn keyOf(run: *const Run, path: []const u8) Allocator.Error![]const u8 {
+        const here = run.here orelse return run.arena.dupe(u8, path);
+        return try walk.fromHere(run.arena, here, path) orelse try run.arena.dupe(u8, path);
+    }
+
+    /// Takes the file at `path`, which the baseline holds and is gone, as
+    /// checked and holding none: an update leaves it out, and a check says
+    /// its uses are gone.
+    pub fn markGone(run: *Run, path: []const u8) Allocator.Error!void {
+        try run.seen.files.put(run.arena, path, .empty);
     }
 
     /// Keeps of the names `take` found more uses of than held, from the
@@ -301,6 +324,8 @@ test "parse: a line that is not a baseline's is named" {
         "# ok\n\tstd.mem.indexOf\t1\n",
         // More than any file read can have.
         "# ok\nsrc/a.zig\tstd.mem.indexOf\t4294967296\n",
+        // A file and name twice.
+        "src/a.zig\tstd.mem.indexOf\t1\nsrc/a.zig\tstd.mem.indexOf\t2\n",
     }) |text| {
         var bad: usize = 0;
         try std.testing.expectError(error.BadBaseline, Baseline.parse(arena, text, &bad));
@@ -325,12 +350,14 @@ test "unwritable: a path or name the form cannot hold" {
         .{ "t\tab.zig", "std.old" },
         .{ "a\nb.zig", "std.old" },
         .{ "#hash.zig", "std.old" },
+        .{ "../out.zig", "std.old" },
+        .{ "/abs/a.zig", "std.old" },
         .{ "ok.zig", "x (tab\t.zig)" },
     }) |pair| {
         var baseline: Baseline = .{};
         try baseline.set(arena, "fine.zig", "std.old", 1);
         try baseline.set(arena, pair[0], pair[1], 1);
-        try std.testing.expectEqualStrings(if (std.mem.eql(u8, pair[0], "ok.zig")) pair[1] else pair[0], baseline.unwritable().?);
+        try std.testing.expectEqualStrings(if (std.mem.eql(u8, pair[0], "ok.zig")) pair[1] else pair[0], baseline.unwritable().?.name);
     }
     var fine: Baseline = .{};
     try fine.set(arena, "src/a b.zig", "std.old", 1);

@@ -69,6 +69,14 @@ zigdep: src/text.zig: 2 uses of std.mem.indexOfScalar, and deprecated.baseline h
   --raise` lets them in, for the day a new Zig deprecates more names.
 - A file that does not parse, and an allow comment that suppresses
   nothing, are reported whatever it holds.
+- A file it holds that is gone has no uses: `--check` says they are
+  gone, and an update leaves it out, so a new file by that name starts
+  from nothing.
+- It is read from the current directory and holds each file by its path
+  from there, however it was named (`/home/me/proj/src/a.zig`, or
+  `../proj/src/a.zig` from `proj`, is `src/a.zig`). A file outside the
+  current directory cannot be held: an update that would hold one says
+  which, and writes nothing.
 
 Commit the file: its diff is the debt going down.
 

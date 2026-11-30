@@ -53,6 +53,40 @@ pub fn collect(
     };
 }
 
+/// Whether `path`, cleaned, starts by leaving the directory it is from:
+/// `..` or `../x`.
+pub fn leaves(path: []const u8) bool {
+    if (!std.mem.startsWith(u8, path, "..")) return false;
+    return path.len == 2 or std.Io.Dir.path.isSep(path[2]);
+}
+
+/// `path`, whole or leaving `here` (the current directory's own path),
+/// as it is from `here` when it is under it: `/x/sub/a.zig` and
+/// `../sub/a.zig` from `/x/sub` are both `a.zig`. Null when it is not
+/// under `here`, or neither whole nor leaving. Allocated with `arena`.
+pub fn fromHere(arena: Allocator, here: []const u8, path: []const u8) Allocator.Error!?[]const u8 {
+    if (!std.Io.Dir.path.isAbsolute(path) and !leaves(path)) return null;
+    const whole = try std.Io.Dir.path.resolveAlloc(arena, &.{ here, path });
+    const relative = try std.Io.Dir.path.relativeAlloc(arena, here, null, here, whole);
+    if (leaves(relative)) return null;
+    return if (relative.len == 0) "." else relative;
+}
+
+test "fromHere: a path into here from outside it, or from the top, is from here" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    try std.testing.expectEqualStrings("a.zig", (try fromHere(arena, "/x/sub", "../sub/a.zig")).?);
+    try std.testing.expectEqualStrings("src/a.zig", (try fromHere(arena, "/x/sub", "/x/sub/src/a.zig")).?);
+    try std.testing.expectEqualStrings(".", (try fromHere(arena, "/x/sub", "/x/sub")).?);
+    try std.testing.expectEqual(null, try fromHere(arena, "/x/sub", "../other/a.zig"));
+    try std.testing.expectEqual(null, try fromHere(arena, "/x/sub", "/y/a.zig"));
+    try std.testing.expectEqual(null, try fromHere(arena, "/x/sub", "src/a.zig"));
+    try std.testing.expect(leaves(".."));
+    try std.testing.expect(!leaves("..a.zig"));
+}
+
 /// Whether `path` is one of `excludes`, or inside one.
 fn excluded(path: []const u8, excludes: []const []const u8) bool {
     for (excludes) |exclude| {

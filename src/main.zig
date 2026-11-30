@@ -284,6 +284,12 @@ fn readSource(gpa: std.mem.Allocator, io: Io, cwd: Io.Dir, path: []const u8) !?[
 /// when it cannot be used.
 fn openBaseline(arena: std.mem.Allocator, io: Io, mode: baseline.Run.Mode) !?baseline.Run {
     var with: baseline.Run = .{ .arena = arena, .mode = mode };
+    // Where it is read: a file named whole under here is held by its path
+    // from here.
+    with.here = std.process.currentPathAlloc(io, arena) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => null,
+    };
     const text = Io.Dir.cwd().readFileAlloc(io, baseline.file_name, arena, .limited(1 << 26)) catch |err| switch (err) {
         error.OutOfMemory, error.Canceled => |e| return e,
         error.FileNotFound => {
@@ -314,6 +320,22 @@ fn openBaseline(arena: std.mem.Allocator, io: Io, mode: baseline.Run.Mode) !?bas
     return with;
 }
 
+/// Marks the files `with` holds that this run did not check and that are
+/// not there any more: their uses went with them. An update leaves them
+/// out, so that a new file by the name does not take their count over,
+/// and a check says they are gone.
+fn markGone(io: Io, with: *baseline.Run) !void {
+    for (with.held.files.keys()) |path| {
+        if (with.seen.files.contains(path)) continue;
+        Io.Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
+            error.Canceled => |e| return e,
+            error.FileNotFound => try with.markGone(path),
+            // There, as far as can be told: kept.
+            else => {},
+        };
+    }
+}
+
 /// How many of the names with fewer uses than held are said one by one.
 const fell_shown = 20;
 
@@ -322,6 +344,7 @@ const fell_shown = 20;
 /// after an update, writes it. Returns false, having said why, if it
 /// could not be written.
 fn closeBaseline(io: Io, with: *baseline.Run, run: Run, world: *World) !bool {
+    try markGone(io, with);
     if (with.mode == .update) {
         if (try refusedRise(with, run)) {
             // As a finding is: there are uses to fix.
@@ -379,8 +402,8 @@ fn refusedRise(with: *const baseline.Run, run: Run) !bool {
 fn writeBaseline(io: Io, with: *baseline.Run) !bool {
     const arena = with.arena;
     const next = try with.updated();
-    if (next.unwritable()) |name| {
-        std.debug.print("zigdep: {s} is not written: it cannot hold '{s}', which has a tab or a line break in it or starts with #: rename it, or leave it out with --exclude\n", .{ baseline.file_name, name });
+    if (next.unwritable()) |bad| {
+        std.debug.print("zigdep: {s} is not written: it cannot hold '{s}', which {s}: leave it out with --exclude, or rename it\n", .{ baseline.file_name, bad.name, bad.why });
         return false;
     }
     var text: Io.Writer.Allocating = .init(arena);
@@ -511,8 +534,11 @@ fn replaceFile(io: Io, path: []const u8, text: []const u8) !void {
 /// check, and returns whether there was one.
 fn collect(arena: std.mem.Allocator, io: Io, cwd: Io.Dir, run: Run, files: *std.ArrayList([]const u8)) std.mem.Allocator.Error!bool {
     var unreadable = false;
-    for (run.paths) |arg| {
+    // The current directory's own path, asked once a path leaves it.
+    var here: ?[]const u8 = null;
+    for (run.paths) |given| {
         const before = files.items.len;
+        const arg = try nameFor(arena, io, &here, given);
         walk.collect(arena, io, cwd, arg, run.excludes, files) catch |err| switch (err) {
             error.OutOfMemory => |e| return e,
             else => {
@@ -529,6 +555,20 @@ fn collect(arena: std.mem.Allocator, io: Io, cwd: Io.Dir, run: Run, files: *std.
     }
     walk.sortUnique(files);
     return unreadable;
+}
+
+/// `given` as zigdep names it: a path that leaves the current directory
+/// and comes back into it from there (`../sub/a.zig` from `sub`) as the
+/// path from here (`a.zig`), so one file has one name, checked once and
+/// held once in a baseline. `here` is the current directory's path,
+/// asked the first time it is needed.
+fn nameFor(arena: std.mem.Allocator, io: Io, here: *?[]const u8, given: []const u8) std.mem.Allocator.Error![]const u8 {
+    if (!walk.leaves(try Io.Dir.path.resolveAlloc(arena, &.{given}))) return given;
+    if (here.* == null) here.* = std.process.currentPathAlloc(io, arena) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => return given,
+    };
+    return try walk.fromHere(arena, here.*.?, given) orelse given;
 }
 
 /// Answers `zigdep explain` and `zigdep list`. Returns whether every name
@@ -1679,7 +1719,7 @@ test "a baseline that is hand-edited, cut short, or cannot hold a path: no crash
     const hash = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", "--raise", "a.zig", "#hash.zig" });
     defer hash.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, hash.term);
-    try std.testing.expectEqualStrings("zigdep: deprecated.baseline is not written: it cannot hold '#hash.zig', which has a tab or a line break in it or starts with #: rename it, or leave it out with --exclude\n", hash.stderr);
+    try std.testing.expectEqualStrings("zigdep: deprecated.baseline is not written: it cannot hold '#hash.zig', which starts with #, so would read as a comment: leave it out with --exclude, or rename it\n", hash.stderr);
     const unchanged = try tmp.dir.readFileAlloc(io, baseline.file_name, gpa, .limited(1 << 16));
     defer gpa.free(unchanged);
     try std.testing.expectEqualStrings(held, unchanged);
@@ -1699,6 +1739,59 @@ test "a baseline that is hand-edited, cut short, or cannot hold a path: no crash
     const after = try tmp.dir.readFileAlloc(io, baseline.file_name, gpa, .limited(1 << 16));
     defer gpa.free(after);
     try std.testing.expectEqualStrings(held, after);
+}
+
+test "a baseline's paths: a file gone takes its count with it, a path whole or from outside is held from here" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source = "const std = @import(\"std\");\nconst a = std.mem.indexOf;\n";
+    try tmp.dir.createDirPath(io, "sub");
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = source });
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.zig", .data = source });
+    try tmp.dir.writeFile(io, .{ .sub_path = "sub/s.zig", .data = source });
+
+    // Named whole, held by its path from here.
+    const absolute = try tmp.dir.realPathFileAlloc(io, "a.zig", arena);
+    const first = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", absolute, "b.zig" });
+    defer first.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, first.term);
+    const held = try tmp.dir.readFileAlloc(io, baseline.file_name, arena, .limited(1 << 16));
+    try std.testing.expect(std.mem.endsWith(u8, held, "\na.zig\tstd.mem.indexOf\t1\nb.zig\tstd.mem.indexOf\t1\n"));
+    const relative = try runIn(gpa, io, tmp.dir, &.{ "--check", "a.zig", "b.zig" });
+    defer relative.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, relative.term);
+
+    // Gone: a check says so, an update leaves it out, and a new file by
+    // the name does not take its count over.
+    try tmp.dir.deleteFile(io, "a.zig");
+    const gone = try runIn(gpa, io, tmp.dir, &.{ "--check", "b.zig" });
+    defer gone.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, gone.term);
+    try std.testing.expect(std.mem.startsWith(u8, gone.stderr, "zigdep: a.zig: 0 uses of std.mem.indexOf now, and deprecated.baseline holds 1\n"));
+    const update = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", "b.zig" });
+    defer update.deinit(gpa);
+    try std.testing.expectEqualStrings("zigdep: wrote deprecated.baseline: 1 use of deprecated names in 1 file\n", update.stderr);
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = source });
+    const new = try runIn(gpa, io, tmp.dir, &.{ "--check", "a.zig", "b.zig" });
+    defer new.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, new.term);
+
+    // From a directory under it: one file named two ways is one file, and
+    // one outside the directory is no path a baseline here can hold.
+    var sub = try tmp.dir.openDir(io, "sub", .{});
+    defer sub.close(io);
+    const twice = try runIn(gpa, io, sub, &.{ "s.zig", "../sub/s.zig" });
+    defer twice.deinit(gpa);
+    try std.testing.expectEqualStrings("s.zig:2:19: deprecated: std.mem.indexOf, use std.mem.find\n", twice.stdout);
+    const outside = try runIn(gpa, io, sub, &.{ "--update-baseline", "s.zig", "../b.zig" });
+    defer outside.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, outside.term);
+    try std.testing.expectEqualStrings("zigdep: deprecated.baseline is not written: it cannot hold '../b.zig', which is outside the current directory, where the baseline is read: leave it out with --exclude, or rename it\n", outside.stderr);
 }
 
 test "--diff: what is on a line changed since a commit, all of a file git does not track, and the allow comments the change left" {
