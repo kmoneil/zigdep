@@ -66,10 +66,7 @@ pub fn covering(source: []const u8, line_start: usize, rule: Rule) ?usize {
         const raw = source[from .. end - 1];
         const line = std.mem.trimStart(u8, raw, " \t");
         if (!std.mem.startsWith(u8, line, "//")) return null;
-        if (parse(line)) |meaning| switch (meaning) {
-            .allows => |allowed| if (allowed == rule) return from + (raw.len - line.len),
-            else => {},
-        };
+        if (allowsRule(line, rule)) return from + (raw.len - line.len);
         end = start;
     }
     return null;
@@ -160,17 +157,28 @@ fn parse(comment: []const u8) ?Meaning {
 fn commentStart(line: []const u8) ?usize {
     var i: usize = 0;
     while (i < line.len) : (i += 1) switch (line[i]) {
-        '"', '\'' => |quote| {
-            i += 1;
-            while (i < line.len and line[i] != quote) : (i += 1) {
-                if (line[i] == '\\') i += 1;
-            }
-        },
-        '/' => if (i + 1 < line.len and line[i + 1] == '/') return i,
-        '\\' => if (i + 1 < line.len and line[i + 1] == '\\') return null,
+        '"', '\'' => |quote| i = closing(line, i, quote),
+        '/' => if (std.mem.startsWith(u8, line[i..], "//")) return i,
+        '\\' => if (std.mem.startsWith(u8, line[i..], "\\\\")) return null,
         else => {},
     };
     return null;
+}
+
+/// Where the literal that `quote` opens at `open` of `line` closes, past
+/// its escapes: the line's end when it does not.
+fn closing(line: []const u8, open: usize, quote: u8) usize {
+    var i = open + 1;
+    while (i < line.len and line[i] != quote) : (i += 1) {
+        if (line[i] == '\\') i += 1;
+    }
+    return i;
+}
+
+/// Whether the `//` comment `line` is an allow comment for `rule`.
+fn allowsRule(line: []const u8, rule: Rule) bool {
+    const meaning = parse(line) orelse return false;
+    return meaning == .allows and meaning.allows == rule;
 }
 
 /// The byte offset where line `n` (0-based) of `source` starts. For tests.
