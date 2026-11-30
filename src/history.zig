@@ -28,6 +28,9 @@ pub const Span = struct {
     last: u8,
     /// The first of them that marked the path deprecated.
     since: ?u8 = null,
+    /// The first after `since` that no longer marked it, where std took
+    /// the deprecation back: deprecated from `since` up to it.
+    ended: ?u8 = null,
     /// The first of them where it was a `@compileError` left in its place.
     compile_error: ?u8 = null,
     /// The marker of the last of them.
@@ -84,7 +87,8 @@ pub const Table = struct {
     }
 };
 
-const magic = "ZDH1";
+// 2: a span says when a deprecation was taken back.
+const magic = "ZDH2";
 /// What a byte holds when there is nothing: `since`, `class`.
 const none: u8 = 0xff;
 
@@ -116,6 +120,7 @@ fn encodeSpan(w: *Writer, span: Span) Writer.Error!void {
     try w.writeByte(span.first);
     try w.writeByte(span.last);
     try w.writeByte(span.since orelse none);
+    try w.writeByte(span.ended orelse none);
     try w.writeByte(span.compile_error orelse none);
     try w.writeByte(if (span.class) |class| @backingInt(class) else none);
     try string16(w, span.replacement orelse "");
@@ -178,6 +183,8 @@ fn decodeSpan(r: *Reader, releases: usize) ReadError!Span {
     if (span.first > span.last or span.last >= releases) return error.NotAHistory;
     const since = try r.takeByte();
     if (since != none) span.since = since;
+    const ended = try r.takeByte();
+    if (ended != none) span.ended = ended;
     const compile_error = try r.takeByte();
     if (compile_error != none) span.compile_error = compile_error;
     const class = try r.takeByte();
@@ -342,7 +349,8 @@ pub fn goneBy(table: Table, path: []const u8, target: u8) ?Gone {
     }
     const span = before orelse return null;
     if (span.last >= target) return null;
-    var gone: Gone = .{ .release = span.last + 1, .since = span.since, .use = span.replacement, .reason = span.reason };
+    // Deprecated since a release only where std did not take it back.
+    var gone: Gone = .{ .release = span.last + 1, .since = if (span.ended == null) span.since else null, .use = span.replacement, .reason = span.reason };
     if (gone.use == null and gone.reason == null) {
         if (instead(table, path)) |said| {
             gone.use = said.use;
@@ -369,6 +377,8 @@ test "releaseOf and goneBy: what a release no longer has, from when, and what to
     // Gone between two spans of it.
     try std.testing.expectEqual(1, goneBy(table, "std.x.back", 1).?.release);
     try std.testing.expectEqual(null, goneBy(table, "std.nothing", 3));
+    // Gone after std took its deprecation back: not deprecated since then.
+    try std.testing.expectEqual(null, goneBy(table, "std.mem.took", 4).?.since);
     // A std newer than every release: what the newest had went after it.
     try std.testing.expectEqual(4, goneBy(table, "std.mem.find", 4).?.release);
     try std.testing.expectEqual(3, goneBy(table, "std.mem.split", 4).?.release);
@@ -419,6 +429,7 @@ fn writeSpan(w: *Writer, table: Table, span: Span) Writer.Error!void {
             try w.print(" (use {s})", .{use});
         } else if (span.reason) |reason| try w.print(" ({s})", .{reason});
     }
+    if (span.ended) |ended| try w.print(", not deprecated from {s}", .{table.releases[ended]});
     if (span.compile_error) |from| try w.print(", a compile error from {s}", .{table.releases[from]});
     if (span.last != newest) try w.print("; gone in {s}", .{table.releases[span.last + 1]});
 }
@@ -429,11 +440,13 @@ test "describe: the spans, from when it was deprecated and what to use, and when
     try std.testing.expect(try describe(&out.writer, sample(), "std.mem.split"));
     try std.testing.expect(try describe(&out.writer, sample(), "std.mem.find"));
     try std.testing.expect(try describe(&out.writer, sample(), "std.x.back"));
+    try std.testing.expect(try describe(&out.writer, sample(), "std.mem.took"));
     try std.testing.expect(!try describe(&out.writer, sample(), "std.mem.splitScalar"));
     try std.testing.expectEqualStrings(
         \\  history: in 0.11.0 or before to 0.13.0, deprecated from 0.12.0 (use std.mem.splitSequence); gone in 0.14.0 (of the releases from 0.11.0 to 0.14.0)
         \\  history: in 0.14.0 (of the releases from 0.11.0 to 0.14.0)
         \\  history: in 0.11.0 or before; gone in 0.12.0; in 0.13.0 to now (the other), a compile error from 0.13.0 (of the releases from 0.11.0 to 0.14.0)
+        \\  history: in 0.11.0 or before to now, deprecated from 0.12.0 (use std.mem.took2), not deprecated from 0.13.0 (of the releases from 0.11.0 to 0.14.0)
         \\
     , out.written());
 }
@@ -443,9 +456,12 @@ fn sample() Table {
         const spans_split = [_]Span{.{ .first = 0, .last = 2, .since = 1, .class = .deprecated, .replacement = "std.mem.splitSequence", .removal = .{ .when = .in, .version = "0.14.0" } }};
         const spans_find = [_]Span{.{ .first = 3, .last = 3 }};
         const spans_back = [_]Span{ .{ .first = 0, .last = 0 }, .{ .first = 2, .last = 3, .compile_error = 2, .class = .tombstone, .reason = "the other" } };
+        // Deprecated in 0.12.0 only: std took it back in 0.13.0.
+        const spans_took = [_]Span{.{ .first = 0, .last = 3, .since = 1, .ended = 2, .replacement = "std.mem.took2" }};
         const entries = [_]Entry{
             .{ .path = "std.mem.find", .spans = &spans_find },
             .{ .path = "std.mem.split", .spans = &spans_split },
+            .{ .path = "std.mem.took", .spans = &spans_took },
             .{ .path = "std.x.back", .spans = &spans_back },
         };
     };
@@ -519,6 +535,19 @@ test "the embedded table: under its budget, every release from 0.11.0, and std.m
     try std.testing.expectEqual(null, table.find("std.mem.eql"));
     for (table.entries[1..], table.entries[0 .. table.entries.len - 1]) |entry, before|
         try std.testing.expectEqual(.gt, std.mem.order(u8, entry.path, before.path));
+}
+
+test "the embedded table: a deprecation std took back ends where it did" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const table = try load(arena_state.allocator());
+    // 0.16.0 marked it "in favor of containsAtLeastScalar2"; 0.17.0 took
+    // that back and dropped the 2.
+    const scalar = table.find("std.mem.containsAtLeastScalar").?;
+    const span = scalar.spans[scalar.spans.len - 1];
+    try std.testing.expectEqualStrings("0.16.0", table.releases[span.since.?]);
+    try std.testing.expectEqualStrings("0.17.0", table.releases[span.ended.?]);
+    try std.testing.expectEqualStrings("std.mem.containsAtLeastScalar2", span.replacement.?);
 }
 
 test "the embedded table: a namespace's other name has what is under it" {

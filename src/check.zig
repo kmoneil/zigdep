@@ -433,10 +433,13 @@ fn expectJudged(target: ?u8, source: [:0]const u8, expected: []const u8) !void {
         \\/// Deprecated in favor of `find`.
         \\pub const indexOf = find;
         \\pub fn find() void {}
+        \\pub fn took() void {}
         \\
     }} });
     defer index.deinit();
     const S = struct {
+        // Deprecated in 0.1.0, taken back in 0.2.0.
+        const took = [_]history_zig.Span{.{ .first = 0, .last = 1, .since = 0, .ended = 1, .replacement = "std.find" }};
         const both = [_]history_zig.Span{.{ .first = 0, .last = 1 }};
         const new = [_]history_zig.Span{.{ .first = 1, .last = 1 }};
         const index_of = [_]history_zig.Span{.{ .first = 0, .last = 1, .since = 1, .class = .deprecated, .replacement = "std.find" }};
@@ -447,6 +450,7 @@ fn expectJudged(target: ?u8, source: [:0]const u8, expected: []const u8) !void {
         .{ .path = "std.gone", .spans = &S.both },
         .{ .path = "std.indexOf", .spans = &S.index_of },
         .{ .path = "std.old", .spans = &S.old },
+        .{ .path = "std.took", .spans = &S.took },
     } };
     var world = (try World.init(arena_state.allocator(), &index, null)).?;
     if (target) |release| world.judgeAgainst(table, release) else world.past = .{ .found = .{ .table = table, .release = 2 } };
@@ -464,13 +468,15 @@ test "--zig: what a release of the history has, read with another std" {
         \\    std.indexOf();
         \\    std.old();
         \\    std.find();
+        \\    std.took();
         \\}
         \\
     ;
     // 0.1.0 had indexOf unmarked and old deprecated; find is younger, and
-    // is said of as this std has it.
+    // is said of as this std has it. took was deprecated in 0.1.0 only.
     try expectJudged(0, source,
         \\a.zig:4:9: deprecated: std.old, use std.find
+        \\a.zig:6:9: deprecated: std.took, use std.find
         \\
     );
     try expectJudged(1, source,
