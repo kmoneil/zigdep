@@ -71,19 +71,7 @@ pub fn writeDiff(arena: Allocator, w: *Writer, path: []const u8, old: []const u8
             new_at += 1;
             continue;
         }
-        // A hunk: from three lines before this change through every
-        // change that fewer than seven kept lines part from the last.
-        var end = i;
-        var kept: usize = 0;
-        for (ops[i..], i..) |op, at| {
-            if (op != .keep) {
-                end = at + 1;
-                kept = 0;
-            } else {
-                kept += 1;
-                if (kept > 2 * context) break;
-            }
-        }
+        const end = hunkEnd(ops, i);
         const before = @min(context, i);
         const after = @min(context, ops.len - end);
         if (!header) try w.print("--- a/{s}\n+++ b/{s}\n", .{ path, path });
@@ -95,6 +83,24 @@ pub fn writeDiff(arena: Allocator, w: *Writer, path: []const u8, old: []const u8
         }
         i = end;
     }
+}
+
+/// Where the hunk whose first change is `ops[start]` ends: past every
+/// change that fewer than seven kept lines part from the one before, so
+/// that their context of three lines each side joins up.
+fn hunkEnd(ops: []const Op, start: usize) usize {
+    var end = start;
+    var kept: usize = 0;
+    for (ops[start..], start..) |op, at| {
+        if (op != .keep) {
+            end = at + 1;
+            kept = 0;
+        } else {
+            kept += 1;
+            if (kept > 2 * context) break;
+        }
+    }
+    return end;
 }
 
 /// One hunk: `ops` over the lines of each text from where it starts.
