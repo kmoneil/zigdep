@@ -131,7 +131,10 @@ code) is reported itself, as `allow`.
 write in its place, a line each (245 for Zig 0.17.1), and `zigdep list
 std.Build` only those under one name: short enough to hand a model as
 context. `--format md` and `--format json` give the same as a table and as
-an array.
+an array. Where nothing is listed under the name, `list` says what it is,
+as `explain` does (beside the table or the array, on stderr), and exits 1
+if it is gone or not there: `zigdep list std.io` says it was gone in
+0.16.0 and to use `std.Io`.
 
 `zigdep explain` exits 1 if a name it was given is deprecated, gone or not
 there, and 0 if every one is a name to write. For a std path, `history:`
