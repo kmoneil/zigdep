@@ -131,7 +131,7 @@ pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayL
         // Asked only now: most files use none of them.
         const held = (try world.builtins()).held[at] orelse continue;
         const row = table[at];
-        try out.append(arena, .{
+        var finding: Finding = .{
             .offset = tree.tokenStart(token),
             .kind = .deprecated,
             .message = try arena.print("{s}, use {s}", .{ row.name, row.use }),
@@ -140,8 +140,50 @@ pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayL
             .replacement = row.use,
             .confidence = .exact,
             .left = .builtin,
-        });
+        };
+        if (std.mem.eql(u8, row.name, "@intFromFloat")) try truncFix(arena, tree, token, &finding);
+        try out.append(arena, finding);
     }
+}
+
+/// The builtins that give an integer when the result type is one, as
+/// `@intFromFloat` does: around one of them it says nothing more.
+const rounding = [_][]const u8{ "@floor", "@ceil", "@round", "@trunc" };
+
+/// The rewrite for `@intFromFloat` at `token`, which the language
+/// reference says is `@trunc` itself: `@trunc(x)` for `@intFromFloat(x)`,
+/// and `@floor(x)` alone for `@intFromFloat(@floor(x))`, since `@floor`
+/// gives an integer where the result is one.
+fn truncFix(arena: Allocator, tree: *const Ast, token: Ast.TokenIndex, finding: *Finding) Allocator.Error!void {
+    const call = callAt(tree, token) orelse return;
+    var buffer: [2]Ast.Node.Index = undefined;
+    const params = tree.builtinCallParams(&buffer, call) orelse return;
+    if (params.len != 1) return;
+    finding.left = null;
+    const inner = params[0];
+    const inner_tag = tree.nodeTag(inner);
+    const rounds = (inner_tag == .builtin_call_two or inner_tag == .builtin_call_two_comma) and for (rounding) |name| {
+        if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(inner)), name)) break true;
+    } else false;
+    if (!rounds) {
+        finding.fix = .{ .start = tree.tokenStart(token), .end = tree.tokenStart(token) + "@intFromFloat".len, .text = "@trunc" };
+        return;
+    }
+    const last = tree.lastToken(call);
+    finding.fix = .{ .start = tree.tokenStart(token), .end = tree.tokenStart(last) + tree.tokenSlice(last).len, .text = tree.getNodeSource(inner) };
+    finding.hint = try arena.print("{s} alone does it here: it gives an integer where the result is one", .{tree.tokenSlice(tree.nodeMainToken(inner))});
+}
+
+/// The builtin call whose name is `token`.
+fn callAt(tree: *const Ast, token: Ast.TokenIndex) ?Ast.Node.Index {
+    for (0..tree.nodes.len) |n| {
+        const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
+        switch (tree.nodeTag(node)) {
+            .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => if (tree.nodeMainToken(node) == token) return node,
+            else => {},
+        }
+    }
+    return null;
 }
 
 /// A std that lists `builtins`, and whose `zig fmt` names `rewritten`.

@@ -242,7 +242,8 @@ what the code does:
   where the old one is, and its body often shows the new call.
 - **reached through a value**: the type was worked out, not looked up.
   Check it is right, then rename.
-- **a builtin function**: `zig fmt` rewrites two of the three.
+- **a builtin function**: `@intFromEnum` and `@enumFromInt`, which `zig
+  fmt` rewrites. `--fix` rewrites `@intFromFloat` itself.
 
 ```zig
 const std = @import("std");

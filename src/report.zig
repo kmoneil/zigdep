@@ -73,7 +73,7 @@ pub const Finding = struct {
         /// The type of the value it is reached through was worked out,
         /// not looked up.
         inferred,
-        /// `zig fmt` rewrites two of them, and the third takes a choice.
+        /// `zig fmt` rewrites it: `@intFromEnum`, `@enumFromInt`.
         builtin,
         /// std names nothing to write in its place.
         no_replacement,

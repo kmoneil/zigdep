@@ -165,7 +165,10 @@ hold to the history.
 - the old function does nothing but pass its arguments on, so a call of it
   is a call of what it calls: `std.fmt.bufPrint(buf, f, args)` becomes
   `std.mem.print(buf, f, args)`, and `std.fmt.allocPrint(gpa, f, args)`
-  becomes `gpa.print(f, args)`.
+  becomes `gpa.print(f, args)`;
+- `@intFromFloat`, which the language reference says is `@trunc`: it
+  becomes `@trunc`, and around `@floor`, `@ceil`, `@round` or `@trunc` it
+  goes, as they give an integer where the result is one.
 
 It then reports what is left, and says on stderr how many it rewrote and
 how many it left, by why:
@@ -178,8 +181,9 @@ zigdep: rewrote 212 uses in 40 files, left 3 (reached through a value 2, no repl
 ```
 
 Left for a person: a replacement that is another declaration, a member
-reached through a value, a builtin function (`zig fmt` rewrites two of the
-three), and a use under an allow comment. A file is written whole or not at all, and only if what it becomes
+reached through a value, `@intFromEnum` and `@enumFromInt` (which `zig fmt`
+rewrites), and a use under an allow comment. A file is written whole or not
+at all, and only if what it becomes
 still parses and has nothing left that `--fix` would rewrite. A new name is
 seldom the old one's length, so run `zig fmt` after: a line it had set in
 columns may need setting again.
