@@ -317,16 +317,30 @@ pub const Index = struct {
         if (index.types.get(id)) |known| return known;
         // Null while it is worked out, so an alias of itself ends.
         try index.types.put(index.arena_state.allocator(), id, null);
-        const d = index.decl(id).*;
-        const found: ?ContainerId = if (writtenType(index.treeOf(d.container), d)) |type_node|
-            try index.typeAt(d.container, type_node)
-        else if (try index.aliasOf(id)) |target| switch (index.decl(target).kind) {
-            // `pub const mode = optimize;`: the type of the value it names.
-            .constant, .variable => try index.typeOf(target),
-            .function, .field => null,
-        } else null;
+        const found = try index.typeAlong(id);
         try index.types.put(index.arena_state.allocator(), id, found);
         return found;
+    }
+
+    /// `typeOf` `id`, along the aliases from it, `pub const mode =
+    /// optimize;` being the type of the value it names: as far as
+    /// `max_depth` of them, as `leadsTo` goes, so that a generated chain
+    /// cannot run the stack out.
+    fn typeAlong(index: *Index, id: DeclId) Error!?ContainerId {
+        var at = id;
+        for (0..max_depth) |_| {
+            const d = index.decl(at).*;
+            if (writtenType(index.treeOf(d.container), d)) |type_node| return index.typeAt(d.container, type_node);
+            const target = try index.aliasOf(at) orelse return null;
+            switch (index.decl(target).kind) {
+                .constant, .variable => {},
+                .function, .field => return null,
+            }
+            // Known, or being worked out: a cycle.
+            if (index.types.get(target)) |known| return known;
+            at = target;
+        }
+        return null;
     }
 
     /// The container the type expression `node`, written in `scope`, is,
@@ -1213,6 +1227,29 @@ test "typeOf: a field's type, an annotation and a return type, with `*`, `?` and
     try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.Maker.make"));
     // A namespace is no value.
     try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.Step"));
+}
+
+test "typeOf: along a chain of aliases as far as max_depth, and no further" {
+    // `a0 = a1; a1 = a2; ...` down to one with its type written.
+    const chain = struct {
+        fn source(comptime links: usize) [:0]const u8 {
+            comptime {
+                // A comptimePrint for each of 34 lines.
+                @setEvalBranchQuota(10_000);
+                var text: [:0]const u8 = "pub const S = struct { x: u8 = 0 };\n";
+                for (0..links) |i| text = text ++ std.fmt.comptimePrint("pub const a{d} = a{d};\n", .{ i, i + 1 });
+                return text ++ std.fmt.comptimePrint("pub const a{d}: S = .{{}};\n", .{links});
+            }
+        }
+    };
+    inline for (.{ .{ max_depth - 1, true }, .{ max_depth + 1, false } }) |case| {
+        var index: Index = .init(std.testing.allocator, .{ .memory = &.{.{ .path = "std.zig", .text = comptime chain.source(case[0]) }} });
+        defer index.deinit();
+        const root = (try index.addModule("std", "std.zig")).?;
+        const s = (try index.leadsTo(index.member(root, "S").?)).?;
+        const found = try index.typeOf(index.member(root, "a0").?);
+        try std.testing.expectEqual(if (case[1]) s else null, found);
+    }
 }
 
 test "open: a checked file's names lead into std, and the files beside it are not read" {

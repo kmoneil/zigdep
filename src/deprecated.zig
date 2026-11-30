@@ -114,8 +114,15 @@ const Walker = struct {
     /// deprecated: what it uses that is deprecated goes with it, and is not
     /// reported, as std's own aliases use each other.
     in_deprecated: bool = false,
+    /// How many names deep `typeOf` and `boundTo` are, each following a
+    /// name to what it is bound to: held to `max_names`.
+    depth: usize = 0,
 
     const Scope = std.StringHashMapUnmanaged(Binding);
+
+    /// How deep `depth` goes: far past what code is written with, short
+    /// of what runs the stack out on a generated chain of 50,000 names.
+    const max_names = 256;
 
     /// `in_path` when `node` is the left of a field access or what a call
     /// calls: part of a path that was looked at whole from above.
@@ -310,6 +317,9 @@ const Walker = struct {
     /// initializer's path, every name of it bound.
     fn boundTo(w: *Walker, declared: Node.Index) Index.Error!?Path {
         if (w.bindings.get(declared)) |known| return known;
+        if (w.depth == max_names) return null;
+        w.depth += 1;
+        defer w.depth -= 1;
         try w.bindings.put(w.arena, declared, null);
         const init_node = w.tree.fullVarDecl(declared).?.ast.init_node.unwrap().?;
         var bound = try w.pathOf(init_node);
@@ -1018,6 +1028,9 @@ const Walker = struct {
     /// does not say.
     fn typeOf(w: *Walker, node: Node.Index) Index.Error!?ContainerId {
         if (w.types.get(node)) |known| return known;
+        if (w.depth == max_names) return null;
+        w.depth += 1;
+        defer w.depth -= 1;
         try w.types.put(w.arena, node, null);
         const read = try w.typeRead(node);
         try w.types.put(w.arena, node, read);

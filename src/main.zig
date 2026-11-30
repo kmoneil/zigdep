@@ -1119,6 +1119,42 @@ test "a clean tree prints nothing and exits 0" {
     try std.testing.expectEqualStrings("", ran.stderr);
 }
 
+test "a chain of 50,000 names, as generated code has: no crash, and what is at its end found" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const n = 50_000;
+    var text: Io.Writer.Allocating = .init(gpa);
+    defer text.deinit();
+    const w = &text.writer;
+
+    // Through a file of the project: its aliases, to a typed value.
+    try w.print("const S = struct {{ x: u8 = 0 }};\npub const a0 = a1;\n", .{});
+    for (1..n) |i| try w.print("const a{d} = a{d};\n", .{ i, i + 1 });
+    try w.print("const a{d}: S = .{{}};\n", .{n});
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.zig", .data = text.written() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "const b = @import(\"b.zig\");\npub fn f() u8 {\n    return b.a0.x;\n}\n" });
+    // Through a function's locals.
+    text.clearRetainingCapacity();
+    try w.print("const S = struct {{ x: u8 = 0 }};\npub fn f() u8 {{\n    const a0: S = .{{}};\n", .{});
+    for (1..n + 1) |i| try w.print("    const a{d} = a{d};\n", .{ i, i - 1 });
+    try w.print("    return a{d}.x;\n}}\n", .{n});
+    try tmp.dir.writeFile(io, .{ .sub_path = "locals.zig", .data = text.written() });
+    // A path through names bound to names, to a deprecated one.
+    text.clearRetainingCapacity();
+    try w.print("const a0 = @import(\"std\");\n", .{});
+    for (1..n + 1) |i| try w.print("const a{d} = a{d};\n", .{ i, i - 1 });
+    try w.print("pub const x = a{d}.mem.indexOf;\n", .{n});
+    try tmp.dir.writeFile(io, .{ .sub_path = "paths.zig", .data = text.written() });
+
+    const ran = try runIn(gpa, io, tmp.dir, &.{ "a.zig", "locals.zig", "paths.zig" });
+    defer ran.deinit(gpa);
+    try std.testing.expectEqualStrings("paths.zig:50002:26: deprecated: std.mem.indexOf, use std.mem.find\n", ran.stdout);
+    try std.testing.expectEqualStrings("", ran.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, ran.term);
+}
+
 test "a file that does not parse is reported, and exits 1" {
     const io = std.testing.io;
     const gpa = std.testing.allocator;
