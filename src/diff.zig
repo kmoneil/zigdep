@@ -2,7 +2,8 @@
 //! that a run reports only what is on them.
 //!
 //! The change is from the commit to the work tree, uncommitted edits
-//! included, as `git diff <ref>` shows it, with renames found: a file
+//! included, as `git diff --text <ref>` shows it, so a file git takes for
+//! binary is read too, with renames found: a file
 //! that moved has only the lines it changed. For `<ref>...` the commit is
 //! where HEAD left `<ref>`, as git's three dots mean. A file git does not
 //! track, and does not ignore, is new: every line of it is changed. One
@@ -22,6 +23,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const path = std.Io.Dir.path;
 
+const allow = @import("allow.zig");
 const Fix = @import("report.zig").Finding.Fix;
 
 /// Lines from 1, `first` through `last`.
@@ -89,10 +91,11 @@ fn slashed(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
     return out;
 }
 
-/// What changed from the commit `ref` to the work tree. Null, having said
-/// why on stderr, when git cannot say: there is no git, the current
+/// What changed from the commit `ref` to the work tree, in the `.zig` files
+/// and in the others of `named`, the files the run checks. Null, having
+/// said why on stderr, when git cannot say: there is no git, the current
 /// directory is not in a work tree, or `ref` is not a commit.
-pub fn since(arena: Allocator, io: Io, ref: []const u8) !?Changes {
+pub fn since(arena: Allocator, io: Io, ref: []const u8, named: []const []const u8) !?Changes {
     if (!try inWorkTree(arena, io)) return null;
     // The commit's hash from here on: a ref that starts with `-` is not
     // read as an option.
@@ -113,12 +116,24 @@ pub fn since(arena: Allocator, io: Io, ref: []const u8) !?Changes {
     // From the top, so each path is from there, whatever `diff.relative`
     // says, and the files git does not track are those of the whole tree.
     // The options hold the patch to one form whatever git's settings.
-    const patch = try ask(arena, io, "diff", &.{
+    // `--text`: a file git takes for binary, one with a NUL byte or marked
+    // `-diff` in .gitattributes, would have no lines, only "Binary files
+    // differ", and drop out of the run. So that no other binary is written
+    // out whole, only the `.zig` files are asked for, and any other file
+    // the run checks.
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(arena, &.{
         "git",         "-C",                     top,               "-c",              "core.quotePath=false",
         "diff",        "--no-color",             "--no-ext-diff",   "--no-textconv",   "--find-renames",
         "--unified=0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short",
-        hash,          "--",
-    }) orelse return null;
+        "--text",      hash,                     "--",              "*.zig",
+    });
+    for (named) |name| {
+        if (std.mem.endsWith(u8, name, ".zig")) continue;
+        const key = try changes.keyOf(arena, io, name) orelse continue;
+        try argv.append(arena, try arena.print(":(literal){s}", .{key}));
+    }
+    const patch = try ask(arena, io, "diff", argv.items) orelse return null;
     parsePatch(arena, patch, &changes.files) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         error.NotAPatch => return fail("--diff", "git diff printed what this zigdep cannot read as a patch"),
@@ -286,7 +301,7 @@ const Reading = struct {
             '\\' => {},
             '-' => {
                 try r.take(.old);
-                if (std.mem.find(u8, body, "zigdep:") != null) r.deleted_allow = true;
+                if (allow.allows(body[1..])) r.deleted_allow = true;
             },
             '+' => {
                 try r.take(.new);

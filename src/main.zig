@@ -202,7 +202,7 @@ fn listTargets(arena: std.mem.Allocator, io: Io, run: Run) !?Listed {
         for (files.items, targets) |path, *target| target.* = .{ .path = path };
         return .{ .targets = targets, .unreadable = unreadable };
     };
-    const changes = try diff.since(arena, io, ref) orelse return null;
+    const changes = try diff.since(arena, io, ref, files.items) orelse return null;
     var kept: usize = 0;
     for (files.items) |path| {
         const lines = try changes.of(arena, io, path) orelse continue;
@@ -1634,6 +1634,66 @@ test "a project's own deprecated names: across files and an import cycle, in the
         \\src/util.zig:16:5: deprecated: oldName, use newName
         \\
     , ran.stdout);
+}
+
+test "--diff: the edges of what git can show, each read for the lines it changed" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const std_line = "const std = @import(\"std\");\n";
+    // Each file as committed, then as changed.
+    const files = [_]struct { path: []const u8, before: []const u8, after: []const u8 }{
+        // git takes it for binary: `-diff` in .gitattributes.
+        .{ .path = "bin.zig", .before = std_line, .after = std_line ++ "pub const a = std.mem.indexOf;\n" },
+        // git takes it for binary: a NUL byte. It no longer parses.
+        .{ .path = "nul.zig", .before = "pub fn f() void {}\n", .after = "pub fn f() void {}\nconst s = \"\x00\";\n" },
+        // A deleted line that says `zigdep:` but is no allow comment.
+        .{ .path = "label.zig", .before = std_line ++ "const label = \"zigdep: allow deprecated why\";\nconst a = std.mem.indexOf;\n", .after = std_line ++ "const a = std.mem.indexOf;\n" },
+        .{ .path = "a b.zig", .before = std_line, .after = std_line ++ "pub const b = std.mem.lastIndexOf;\n" },
+        .{ .path = "sub/c.zig", .before = std_line, .after = std_line ++ "pub const c = std.mem.indexOfAny;\n" },
+        // Named outright, whatever its extension.
+        .{ .path = "notes.txt", .before = std_line, .after = std_line ++ "pub const n = std.mem.indexOf;\n" },
+    };
+    const moved_before = std_line ++ "pub const one = 1;\npub const two = 2;\npub const three = 3;\npub const four = std.mem.indexOf;\n";
+    const moved_after = std_line ++ "pub const one = 1;\npub const two = std.mem.indexOfScalar;\npub const three = 3;\npub const four = std.mem.indexOf;\n";
+
+    try tmp.dir.createDirPath(io, "sub");
+    try tmp.dir.writeFile(io, .{ .sub_path = ".gitattributes", .data = "bin.zig -diff\n" });
+    for (files) |file| try tmp.dir.writeFile(io, .{ .sub_path = file.path, .data = file.before });
+    try tmp.dir.writeFile(io, .{ .sub_path = "old.zig", .data = moved_before });
+    try gitIn(gpa, io, tmp.dir, &.{ "init", "-q", "." });
+    try commitAll(gpa, io, tmp.dir);
+    for (files) |file| try tmp.dir.writeFile(io, .{ .sub_path = file.path, .data = file.after });
+    // Moved, with one line changed: only that line.
+    try gitIn(gpa, io, tmp.dir, &.{ "mv", "old.zig", "new.zig" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "new.zig", .data = moved_after });
+
+    const top = try runIn(gpa, io, tmp.dir, &.{ "--diff", "HEAD", ".", "notes.txt" });
+    defer top.deinit(gpa);
+    try std.testing.expectEqualStrings(
+        \\a b.zig:2:23: deprecated: std.mem.lastIndexOf, use std.mem.findLast
+        \\bin.zig:2:23: deprecated: std.mem.indexOf, use std.mem.find
+        \\new.zig:3:25: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+        \\notes.txt:2:23: deprecated: std.mem.indexOf, use std.mem.find
+        \\nul.zig:2:11: error: expected expression, found 'invalid token'
+        \\sub/c.zig:2:23: deprecated: std.mem.indexOfAny, use std.mem.findAny
+        \\
+    , top.stdout);
+    try std.testing.expectEqualStrings("", top.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, top.term);
+
+    // From a directory under the top: paths from there, `..` too.
+    var sub = try tmp.dir.openDir(io, "sub", .{});
+    defer sub.close(io);
+    const below = try runIn(gpa, io, sub, &.{ "--diff", "HEAD", ".", "../bin.zig" });
+    defer below.deinit(gpa);
+    try std.testing.expectEqualStrings(
+        \\../bin.zig:2:23: deprecated: std.mem.indexOf, use std.mem.find
+        \\c.zig:2:23: deprecated: std.mem.indexOfAny, use std.mem.findAny
+        \\
+    , below.stdout);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, below.term);
 }
 
 test "--diff ref...: only what the branch changed since it left ref" {
