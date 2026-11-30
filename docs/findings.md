@@ -55,6 +55,18 @@ where the code says what it is a member of:
 An `anytype` parameter says nothing: the options of `b.dependency` are not
 checked.
 
+## Optimize modes named in a flag
+
+A string literal that is a whole flag naming an optimize mode by a
+declaration std marks deprecated is reported, and `--fix` writes the
+mode's own name: `"-Doptimize=ReleaseSafe"`, use `"-Doptimize=safe"`, and
+`"-OReleaseFast"`, use `"-Ofast"`. std.Build reads `-Doptimize=` with
+`std.lang.Optimize.fromString`, which is deprecated with those names, and
+`zig build-exe --help` lists only the new ones. Only the whole literal: a
+name with nothing around it (`"ReleaseSafe"`) could be anything, and a
+flag built up from parts (`"-O" ++ mode`), or one in a shell script or a
+CI workflow, is not seen.
+
 ## Default initialization, and hints from std's source
 
 `T{}` or `.{}` is reported for the types std says are to be made with

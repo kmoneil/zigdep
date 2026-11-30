@@ -54,6 +54,7 @@ const DeclId = index_zig.DeclId;
 const history = @import("history.zig");
 const markers = @import("markers.zig");
 const memmove = @import("memmove.zig");
+const overlay = @import("overlay.zig");
 const report = @import("report.zig");
 const Finding = report.Finding;
 const Confidence = report.Confidence;
@@ -151,6 +152,7 @@ const Walker = struct {
                 // The first child is the left of the access, or what is called.
                 for (list.items, 0..) |child, i| try w.visit(child, i == 0);
             },
+            .string_literal => try w.reportFlag(node),
             else => try w.visitChildren(node),
         }
     }
@@ -1224,6 +1226,37 @@ const Walker = struct {
         // A field name is no literal: written as it is.
         const rewritten: Rewrite = if (how == .literal) w.literalRewrite(token, literal) else .{ .left = .inferred };
         try w.add(token, item, item, deprecation, confidence, rewritten);
+    }
+
+    /// The flags whose value std.Build and the compiler read as an
+    /// optimize mode, with std.lang.Optimize.fromString.
+    const optimize_flags = [_][]const u8{ "-Doptimize=", "-O" };
+
+    /// A finding for the string literal `node` when all it holds is a flag
+    /// naming an optimize mode by a declaration std marks deprecated:
+    /// `"-OReleaseSafe"`, `"-Doptimize=ReleaseFast"`. fromString, which
+    /// reads those names, is deprecated with them. The literal alone: a
+    /// name with nothing around it, `"ReleaseSafe"`, could be anything.
+    fn reportFlag(w: *Walker, node: Node.Index) Index.Error!void {
+        const token = w.tree.nodeMainToken(node);
+        const literal = w.tree.tokenSlice(token);
+        if (literal.len < 2 or literal[0] != '"') return;
+        const content = literal[1 .. literal.len - 1];
+        const flag = for (optimize_flags) |flag| {
+            if (std.mem.startsWith(u8, content, flag)) break flag;
+        } else return;
+        const name = content[flag.len..];
+        if (name.len == 0) return;
+        for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return;
+        const item = try w.arena.print("std.lang.Optimize.{s}", .{name});
+        const member = try overlay.resolve(w.world, item) orelse return;
+        var deprecation = try w.world.deprecation(member) orelse return;
+        // `pub const ReleaseSafe: @This() = .safe;`: the mode's own name.
+        const tag = (try w.literalOf(member) orelse return)[1..];
+        deprecation.replacement = .{ .text = try w.arena.print("\"{s}{s}\"", .{ flag, tag }), .resolved = .none };
+        const said = try w.arena.print("{s} in {s}", .{ item, literal });
+        const start = w.tree.tokenStart(token) + 1 + flag.len;
+        try w.add(token, item, said, deprecation, .exact, .{ .fix = .{ .start = start, .end = start + name.len, .text = tag } });
     }
 
     /// The rewrite of the name at `token`, written as a literal, to the
