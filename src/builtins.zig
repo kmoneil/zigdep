@@ -123,7 +123,7 @@ pub fn listed(index: *Index, name: []const u8) Index.Error!bool {
 }
 
 /// Whether `source`, Zig code, has `name` as a string literal.
-fn lists(source: []const u8, name: []const u8) bool {
+pub fn lists(source: []const u8, name: []const u8) bool {
     var from: usize = 0;
     while (std.mem.findPos(u8, source, from, name)) |at| : (from = at + 1) {
         if (at > 0 and source[at - 1] == '"' and at + name.len < source.len and source[at + name.len] == '"') return true;
