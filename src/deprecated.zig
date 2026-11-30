@@ -52,6 +52,7 @@ const ContainerId = index_zig.ContainerId;
 const DeclId = index_zig.DeclId;
 const history = @import("history.zig");
 const markers = @import("markers.zig");
+const memmove = @import("memmove.zig");
 const report = @import("report.zig");
 const Finding = report.Finding;
 const Confidence = report.Confidence;
@@ -785,7 +786,7 @@ const Walker = struct {
     /// own name is in scope.
     fn rewrite(w: *Walker, path: Path, said: usize, site: Node.Index, deprecation: World.Deprecation) Index.Error!Rewrite {
         const tree = w.tree;
-        const replacement = deprecation.replacement orelse return .{ .left = .no_replacement };
+        const replacement = deprecation.replacement orelse return w.rewriteUnnamed(path, said, site);
         if (!replacement.renames) return w.rewriteOther(path, said, site, replacement);
         const target = replacement.text;
         const said_token = path.tokens[said - path.bound];
@@ -820,6 +821,24 @@ const Walker = struct {
         }
         const method = replacement.method orelse return .{ .left = .not_a_rename };
         return w.unlessLocal(site, try w.rewriteCall(path, said, site, method) orelse return .{ .left = .not_a_rename });
+    }
+
+    /// The rewrite of a use whose doc says what to write but names no
+    /// declaration: a call of `std.mem.copyForwards` or `copyBackwards`,
+    /// "use @memmove instead", as memmove.zig writes it.
+    fn rewriteUnnamed(w: *Walker, path: Path, said: usize, site: Node.Index) Index.Error!Rewrite {
+        const full = try w.fullPath(path, said + 1);
+        const copies = std.mem.eql(u8, full, "std.mem.copyForwards") or std.mem.eql(u8, full, "std.mem.copyBackwards");
+        if (!copies or said + 1 != path.decls.len) return .{ .left = .no_replacement };
+        var buffer: [1]Node.Index = undefined;
+        const call = w.tree.fullCall(&buffer, site) orelse return .{ .left = .no_replacement };
+        if (call.ast.params.len != 3) return .{ .left = .no_replacement };
+        const text = try memmove.rewrite(w.arena, w.tree, call) orelse return .{ .left = .read_twice };
+        return w.unlessLocal(site, .{
+            .start = w.tree.tokenStart(w.tree.firstToken(call.ast.fn_expr)),
+            .end = w.tree.tokenStart(w.tree.lastToken(site)) + 1,
+            .text = text,
+        });
     }
 
     /// `fix`, which takes out the name `site` starts at, unless that name
