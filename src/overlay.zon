@@ -12,9 +12,10 @@
         .{ .zig = "0.17.1", .path = "std.hash_map.HashMapUnmanaged", .use = ".empty", .source = "std/hash_map.zig:505" },
         .{ .zig = "0.17.1", .path = "std.heap.ArenaAllocator.State", .use = ".init", .source = "std/heap/ArenaAllocator.zig:16" },
     },
-    // A hint for a deprecation std names no replacement for, or a note that
-    // none is named anywhere (`hint` null): every one in the std of the Zig
-    // named whose marker gives no reason has one of these.
+    // A hint for a deprecation std names no path to write for, or a note
+    // that none is named anywhere (`hint` null): every one in the std of the
+    // Zig named whose marker gives no reason has one of these, and one whose
+    // reason or words are too little to write from may.
     .hints = .{
         .{ .zig = "0.17.1", .path = "std.ArrayList.getLast", .hint = "use last(), which is null when the list is empty, as std says getLastOrNull should", .source = "std/array_list.zig:1531, getLastOrNull: use last" },
         .{ .zig = "0.17.1", .path = "std.Build.Step.Compile.out_filename", .note = "std's source names nothing to use in its place", .source = "std/Build/Step/Compile.zig:28" },
@@ -24,8 +25,9 @@
         .{ .zig = "0.17.1", .path = "std.json.Array.getLast", .hint = "use last(), which is null when the array is empty", .source = "std/array_list.zig:605, getLastOrNull: use last" },
         .{ .zig = "0.17.1", .path = "std.lang.Optimize.fromString", .note = "std's source names nothing to use in its place; it reads the old names, Debug and the rest", .source = "std/lang.zig:133" },
         .{ .zig = "0.17.1", .path = "std.testing.TmpDir.parent_dir_path", .note = "std's source names nothing to use in its place", .source = "std/testing.zig:595" },
-        .{ .zig = "0.17.1", .path = "std.unicode.utf8Decode", .note = "std says why, an awkward API, and names nothing to use in its place", .source = "std/unicode.zig:101" },
-        .{ .zig = "0.17.1", .path = "std.unicode.wtf8Decode", .note = "std says why, an awkward API, and names nothing to use in its place", .source = "std/unicode.zig" },
+        .{ .zig = "0.17.1", .path = "std.meta.fieldNames", .hint = "@typeInfo(T).@\"struct\".field_names, or .@\"union\" or .@\"enum\" the same; for an error set, @typeInfo(T).error_set.error_names.?", .source = "std/meta.zig:309, fieldNames' own body" },
+        .{ .zig = "0.17.1", .path = "std.unicode.utf8Decode", .hint = "to read one sequence, take its length from std.unicode.utf8ByteSequenceLength(bytes[0]) and decode that many with utf8Decode2, utf8Decode3 or utf8Decode4, each on a [N]u8; only to check it, std.unicode.utf8ValidateSlice on those bytes; to walk a string, std.unicode.Utf8View", .source = "std/unicode.zig:28, 115-165, 231, 363" },
+        .{ .zig = "0.17.1", .path = "std.unicode.wtf8Decode", .hint = "to read one sequence, take its length from std.unicode.utf8ByteSequenceLength(bytes[0]) and decode that many with utf8Decode2, utf8Decode3AllowSurrogateHalf or utf8Decode4, each on a [N]u8; only to check it, std.unicode.wtf8ValidateSlice on those bytes; to walk a string, std.unicode.Wtf8View", .source = "std/unicode.zig:28, 115-165, 1664, 1721" },
         .{ .zig = "0.17.1", .path = "std.zig.AllocPrintCmdOptions", .hint = "use std.zig.SubprocessCommand, which allocPrintCmd formats with", .source = "std/zig.zig:1376" },
         .{ .zig = "0.17.1", .path = "std.zig.allocPrintCmd", .hint = "format a std.zig.SubprocessCommand, as allocPrintCmd's own body does", .source = "std/zig.zig:1376" },
     },

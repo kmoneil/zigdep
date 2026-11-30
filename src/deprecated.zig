@@ -685,7 +685,9 @@ const Walker = struct {
     /// the overlay's hint where std names no replacement and gives no
     /// reason.
     fn hintOf(w: *Walker, item: []const u8, deprecation: World.Deprecation) Allocator.Error!?[]const u8 {
-        const said: ?[]const u8 = if (deprecation.replacement == null and deprecation.marker.reason == null) w.world.hint(item) else null;
+        // Only where std names no path to write: the overlay holds none
+        // beside one (overlay.zig's tests see to that).
+        const said: ?[]const u8 = w.world.hint(item);
         const removal = deprecation.marker.removal orelse return said;
         if (said) |hint| return try w.arena.print("{s}; to be removed {t} {s}", .{ hint, removal.when, removal.version });
         return try w.arena.print("to be removed {t} {s}", .{ removal.when, removal.version });

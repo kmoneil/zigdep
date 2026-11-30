@@ -111,7 +111,8 @@ fn problems(world: *World, overlay: Overlay) ![]const []const u8 {
             try out.append(arena, try arena.print("{s}: std does not mark it deprecated", .{entry.path}));
             continue;
         };
-        if (deprecation.replacement) |instead|
+        // A path is all a hint would say; words (`@typeInfo`) may want one.
+        if (deprecation.replacement) |instead| if (instead.resolved != .none)
             try out.append(arena, try arena.print("{s}: std names {s} now, so the entry is not needed", .{ entry.path, instead.text }));
     }
     return out.items;
@@ -230,4 +231,11 @@ test "a deprecation with no word of std's own ends with the overlay's hint" {
         \\    hint: use std.ArrayList, the allocator passed to each method
         \\
     , out.written());
+
+    // std's reason, or words that are no path to write: the hint as well.
+    out.clearRetainingCapacity();
+    _ = try check.checkSource(std.testing.allocator, "b.zig", "const std = @import(\"std\");\nconst d = std.unicode.utf8Decode;\nconst f = std.meta.fieldNames;\n", &t.world, .{}, &reports);
+    const written = out.written();
+    try std.testing.expect(std.mem.find(u8, written, "b.zig:2:23: deprecated: std.unicode.utf8Decode: This function has an awkward API that is too easy to use incorrectly\n    hint: to read one sequence,") != null);
+    try std.testing.expect(std.mem.find(u8, written, "b.zig:3:20: deprecated: std.meta.fieldNames, use @typeInfo\n    hint: @typeInfo(T).@\"struct\".field_names,") != null);
 }
