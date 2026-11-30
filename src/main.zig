@@ -1838,6 +1838,7 @@ test {
     _ = @import("history.zig");
     _ = @import("history_gen.zig");
     _ = @import("index.zig");
+    _ = @import("language.zig");
     _ = @import("markers.zig");
     _ = @import("overlay.zig");
     _ = @import("mend.zig");

@@ -73,6 +73,12 @@ The builtin functions the language deprecates are reported too
 (`@intFromEnum`, use `@backingInt` or `@bitCast`), with a hint for those
 `zig fmt` rewrites on its own.
 
+A builtin function the language no longer has (`@Type`, `@cImport`,
+`@setCold`) is reported as `removed` with what the release notes say to
+write, and a parse error caused by syntax that is gone (`a ** n`,
+`usingnamespace`, the capture of `errdefer`) gets a hint saying so: the
+parser's own message for `**` is that `*` has whitespace on one side.
+
 A name the Zig in use no longer has is reported as `removed`, with when it
 went and what took its place, where the history zigdep is built with has
 it (every release from 0.11.0):

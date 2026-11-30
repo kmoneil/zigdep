@@ -66,10 +66,10 @@ pub fn build(b: *std.Build) void {
     // `zig fmt --check`. `zig build test` runs it too, so a file zig fmt
     // would change fails here rather than first in CI. One case is left
     // out: it holds the builtin functions zig fmt rewrites, which is what
-    // it is a case of.
+    // it is a case of. So are the cases of syntax that no longer parses.
     const fmt = b.addFmt(.{
         .paths = &.{ b.path("build.zig"), b.path("build.zig.zon"), b.path("src"), b.path("test") },
-        .exclude_paths = &.{b.path("test/cases/deprecated/builtins.zig")},
+        .exclude_paths = &.{ b.path("test/cases/deprecated/builtins.zig"), b.path("test/cases/removed/syntax") },
         .check = true,
     });
     b.step("fmt", "Fail if zig fmt would change a file").dependOn(&fmt.step);

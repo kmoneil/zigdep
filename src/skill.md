@@ -339,6 +339,10 @@ HEAD` on each `.zig` file edited and hands the findings to the model.
 - **Writing from memory.** The name you are sure of is the one to ask
   about. `zigdep list <part>` first.
 - **Trusting a green build.** Deprecated names compile. Only zigdep says.
+- **`@typeInfo(T).Struct.fields`.** zigdep does not follow `@typeInfo`.
+  Its tags are lowercase since 0.14 (`.@"struct"`), and since 0.17 a
+  struct's fields are `field_names` and `field_types`, side by side
+  (`zigdep explain std.lang.Type.Struct`).
 - **Trusting silence.** See "What it does not see".
 - **The wrong Zig.** zigdep reads the std of the `zig` on the PATH. If
   the project builds with another, name it with `--zig-exe`.

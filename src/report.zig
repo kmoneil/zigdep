@@ -129,12 +129,15 @@ pub fn write(w: *Writer, path: []const u8, loc: Ast.Location, finding: Finding) 
 }
 
 /// The location and message `zig ast-check` gives for the same error.
-pub fn writeParseError(w: *Writer, path: []const u8, tree: Ast, parse_error: Ast.Error) Writer.Error!void {
+/// `hint`, when there is one, is the second line: what gone syntax the
+/// error is about.
+pub fn writeParseError(w: *Writer, path: []const u8, tree: Ast, parse_error: Ast.Error, hint: ?[]const u8) Writer.Error!void {
     const loc = tree.tokenLocation(0, parse_error.token);
     const column = loc.column + tree.errorOffset(parse_error);
     try w.print("{s}:{d}:{d}: error: ", .{ path, loc.line + 1, column + 1 });
     try tree.renderError(parse_error, w);
     try w.writeByte('\n');
+    if (hint) |text| try w.print("    hint: {s}\n", .{text});
 }
 
 /// How a run writes its reports: text, GitHub Actions workflow commands,
@@ -235,11 +238,11 @@ pub const Out = struct {
 
     /// `gpa` holds the message while it is written, in the formats that
     /// escape it.
-    pub fn parseError(out: *Out, gpa: Allocator, path: []const u8, tree: Ast, parse_error: Ast.Error) (Allocator.Error || Writer.Error)!void {
+    pub fn parseError(out: *Out, gpa: Allocator, path: []const u8, tree: Ast, parse_error: Ast.Error, hint: ?[]const u8) (Allocator.Error || Writer.Error)!void {
         out.tally.parse_errors += 1;
         if (out.format == .text) {
             out.count += 1;
-            return writeParseError(out.w, path, tree, parse_error);
+            return writeParseError(out.w, path, tree, parse_error, hint);
         }
         const loc = tree.tokenLocation(0, parse_error.token);
         var message: Writer.Allocating = .init(gpa);
@@ -251,6 +254,7 @@ pub const Out = struct {
             .column = loc.column + tree.errorOffset(parse_error) + 1,
             .rule = "error",
             .message = message.written(),
+            .hint = hint,
         });
     }
 
@@ -311,7 +315,7 @@ pub fn writeSample(gpa: Allocator, w: *Writer, format: Format, path: []const u8,
     defer tree.deinit(gpa);
     var out: Out = .init(w, format);
     try out.begin();
-    for (tree.errors) |parse_error| try out.parseError(gpa, path, tree, parse_error);
+    for (tree.errors) |parse_error| try out.parseError(gpa, path, tree, parse_error, null);
     if (tree.errors.len == 0) {
         const index_of = std.mem.find(u8, source, "indexOf").?;
         try out.finding(path, location(source, index_of), .{

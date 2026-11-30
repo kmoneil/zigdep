@@ -17,7 +17,9 @@
 //!   Both compile, and each ends with what is reported in it.
 //! - `removed/`: the case does not compile, and the compiler has an error
 //!   on each line a `removed` finding is expected on. That is what shows
-//!   the name is gone, and not misspelled in the case.
+//!   the name is gone, and not misspelled in the case. Under
+//!   `removed/syntax/`, syntax that is gone: a case that does not parse,
+//!   whose parse error has a hint saying what it was.
 //!
 //! A case is compiled under `test/case_root.zig`, which refers to each of
 //! its pub declarations, so every function at a case's top level has to be
@@ -131,7 +133,10 @@ fn reportsAsExpected(arena: Allocator, path: []const u8, source: [:0]const u8, w
     var out: Io.Writer.Allocating = .init(arena);
     if (tree.errors.len > 0) {
         // An empty path gives the case form, `:line:col: error: ...`.
-        for (tree.errors) |parse_error| try report.writeParseError(&out.writer, "", tree, parse_error);
+        for (tree.errors) |parse_error| {
+            const syntax = @import("language.zig").syntaxAt(&tree, parse_error);
+            try report.writeParseError(&out.writer, "", tree, parse_error, if (syntax) |gone| gone.hint() else null);
+        }
     } else for (try check.findings(arena, &tree, world)) |finding| {
         const loc = report.location(source, finding.offset);
         try out.writer.print(":{d}:{d}: error: {t}: {s}\n", .{ loc.line + 1, loc.column + 1, finding.kind, finding.message });
@@ -239,7 +244,9 @@ fn compilerDisagrees(arena: Allocator, kind: Kind, expected: []const u8, path: [
                 if (std.mem.find(u8, stderr, at) != null) continue;
                 return try arena.print("the Zig compiler has no error on line {s}, where a removed name is expected: it says\n{s}", .{ line[1..line_end], stderr });
             }
-            if (!any) return "it expects no `removed` finding, so nothing says which name is gone";
+            // Syntax that is gone does not parse, and its hint says what it
+            // was: that is what is gone.
+            if (!any and std.mem.find(u8, expected, "\n    hint: ") == null) return "it expects no `removed` finding, so nothing says which name is gone";
             return null;
         },
     }
@@ -264,8 +271,8 @@ fn rewriteCase(arena: Allocator, source: []const u8, found: []const u8) Allocato
 }
 
 /// The expected report lines, `// ` removed, one per line: everything
-/// after the last `// error` line that starts `// :`. Nothing for
-/// `// compile`.
+/// after the last `// error` line that starts `// :`, and a parse error's
+/// `//     hint: ` line. Nothing for `// compile`.
 fn expectations(arena: Allocator, source: []const u8) error{ OutOfMemory, NoHeader }![]const u8 {
     var lines: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, source, '\n');
@@ -280,7 +287,8 @@ fn expectations(arena: Allocator, source: []const u8) error{ OutOfMemory, NoHead
         var expected: std.ArrayList(u8) = .empty;
         for (lines.items[i + 1 ..]) |after| {
             const body = std.mem.cutPrefix(u8, after, "// ") orelse continue;
-            if (!std.mem.startsWith(u8, body, ":")) continue;
+            // A parse error's hint, about syntax that is gone, is its next line.
+            if (!std.mem.startsWith(u8, body, ":") and !std.mem.startsWith(u8, body, "    hint: ")) continue;
             try expected.appendSlice(arena, body);
             try expected.append(arena, '\n');
         }

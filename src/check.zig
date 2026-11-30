@@ -11,6 +11,7 @@ const builtins = @import("builtins.zig");
 const deprecated = @import("deprecated.zig");
 const diff = @import("diff.zig");
 const fix_zig = @import("fix.zig");
+const language = @import("language.zig");
 const Index = @import("index.zig").Index;
 const markers = @import("markers.zig");
 const report = @import("report.zig");
@@ -92,7 +93,10 @@ pub fn checkSource(gpa: Allocator, path: []const u8, source: [:0]const u8, world
     defer tree.deinit(gpa);
 
     if (tree.errors.len > 0) {
-        for (tree.errors) |parse_error| try out.parseError(gpa, path, tree, parse_error);
+        for (tree.errors) |parse_error| {
+            const syntax = language.syntaxAt(&tree, parse_error);
+            try out.parseError(gpa, path, tree, parse_error, if (syntax) |gone| gone.hint() else null);
+        }
         return tree.errors.len;
     }
 
@@ -212,6 +216,8 @@ pub fn findings(arena: Allocator, tree: *const Ast, world: *World) Index.Error![
     var all: std.ArrayList(Finding) = .empty;
     try deprecated.check(arena, tree, world, &all);
     try builtins.check(arena, tree, world, &all);
+    try language.check(arena, tree, world, &all);
+    try language.checkVoid(arena, tree, &all);
     return keep(arena, tree.source, all.items);
 }
 
