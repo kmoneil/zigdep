@@ -333,6 +333,28 @@ test "parse: a line that is not a baseline's is named" {
     }
 }
 
+/// Reads `text`, takes a file's findings in an update and writes what it
+/// gives, every allocation from `gpa`, for `checkAllAllocationFailures`.
+fn readAndUpdate(gpa: Allocator, text: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bad: usize = 0;
+    var run: Run = .{ .arena = arena, .mode = .update, .held = try Baseline.parse(arena, text, &bad), .existed = true };
+    _ = try run.take("a.zig", &.{ use("std.old", 1), use("std.new", 2) });
+    try run.markGone("gone.zig");
+    var out: Writer.Allocating = .init(arena);
+    (try run.updated()).write(arena, &out.writer) catch |err| switch (err) {
+        // An Allocating writer says OutOfMemory so.
+        error.WriteFailed => return error.OutOfMemory,
+        else => |e| return e,
+    };
+}
+
+test "parse, take, updated and write: no allocation that fails leaves memory behind" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, readAndUpdate, .{"a.zig\tstd.old\t3\ngone.zig\tstd.old\t1\nb.zig\tstd.old\t2\n"});
+}
+
 test "parse and totals: the largest counts it takes add up" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
