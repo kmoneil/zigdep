@@ -22,12 +22,10 @@
 #
 # What the list holds, and why (each line is the release, `<` for --zig
 # only or `>` for --zig-lib-dir only, and the finding):
-# - std.io.* in 0.12.0 to 0.15.2: a path the std read does not have is
-#   pointed at its first name that is gone, not the deprecated one, and
-#   a deprecated name above the longest the release has is not looked
-#   for (t65);
-# - io.Reader where `io` is bound to std.io, --zig-lib-dir only: a name
-#   bound to a path the std read does not have is not followed (t65).
+# - io.Reader and io.fixedBufferStream, where `io` is bound to std.io,
+#   --zig-lib-dir only: a name bound to a path the std read does not
+#   have is not followed under --zig, as docs/zig-versions.md says
+#   (decided in t65).
 #
 # Needs zig (the one that builds zigdep, whose std --zig reads), jq and
 # _std/. Exit 0 when every release gives what the list holds, 1 when one

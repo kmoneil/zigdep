@@ -27,6 +27,11 @@ without that Zig installed, and once a zigdep knows a newer release,
 - What the history does not hold is as the std read marks it: fields and
   enum tags, and the `builtin` module.
 - A name newer than the release is judged as the std read has it.
+- A path the std read no longer has (`std.io.Reader`, under `--zig
+  0.13.0` with a 0.17 std) is judged as the release had it, written out:
+  through a name bound to part of it (`const io = std.io;`, then
+  `io.Reader`), it is not followed, as the std read cannot say what `io`
+  is.
 - `--fix` and `--update-baseline` are for the Zig installed, so do not go
   with it.
 - A release the history lacks is exit 2, naming those it has.

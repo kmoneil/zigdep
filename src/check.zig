@@ -550,6 +550,41 @@ test "--zig: the overlay is the judged release's, not the std read's" {
     }
 }
 
+test "--zig: a path the std read lacks, judged as one that resolves" {
+    const history_zig = @import("history.zig");
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    // A std with neither `io` nor `os`; the release judged against has
+    // both.
+    var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text = "pub fn find() void {}\n" }} });
+    defer index.deinit();
+    const S = struct {
+        const there = [_]history_zig.Span{.{ .first = 0, .last = 0 }};
+        const marked_reader = [_]history_zig.Span{.{ .first = 0, .last = 0, .since = 0, .class = .deprecated, .replacement = "std.Io.Reader" }};
+        const marked_os = [_]history_zig.Span{.{ .first = 0, .last = 0, .since = 0, .class = .deprecated, .replacement = "std.posix" }};
+    };
+    const table: history_zig.Table = .{ .releases = &.{"0.1.0"}, .entries = &.{
+        .{ .path = "std.io", .spans = &S.there },
+        .{ .path = "std.io.Reader", .spans = &S.marked_reader },
+        .{ .path = "std.os", .spans = &S.marked_os },
+        .{ .path = "std.os.read", .spans = &S.there },
+    } };
+    var world = (try World.init(arena_state.allocator(), &index, null)).?;
+    world.judgeAgainst(table, 0);
+    var buffer: Writer.Allocating = .init(gpa);
+    defer buffer.deinit();
+    var out: report.Out = .init(&buffer.writer, .text);
+    _ = try checkSource(gpa, "a.zig", "const std = @import(\"std\");\nconst R = std.io.Reader;\nconst r = std.os.read;\n", &world, .{}, &out);
+    // At the deprecated name, not the first the std read lacks; and the
+    // deprecated name above one the release has unmarked.
+    try std.testing.expectEqualStrings(
+        \\a.zig:2:18: deprecated: std.io.Reader, use std.Io.Reader
+        \\a.zig:3:15: deprecated: std.os, use std.posix
+        \\
+    , buffer.written());
+}
+
 test "the overlay's usage: not where the std read lacks what it says to use" {
     const gpa = std.testing.allocator;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
