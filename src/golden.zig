@@ -66,13 +66,14 @@ fn mentions(arena: Allocator, io: Io, dir: Io.Dir) ![]Mention {
     return found.items;
 }
 
-/// The whole list for the std in `dir`, of Zig `version`.
-fn render(arena: Allocator, io: Io, dir: Io.Dir, version: []const u8, w: *Io.Writer) !void {
-    var index: Index = .init(std.testing.allocator, .{ .dir = .{ .io = io, .dir = dir } });
+/// The whole list for the std in `dir`, of Zig `version`, whose `builtin`
+/// module `zig_exe` writes.
+pub fn render(gpa: Allocator, arena: Allocator, io: Io, dir: Io.Dir, version: []const u8, zig_exe: []const u8, w: *Io.Writer) !void {
+    var index: Index = .init(gpa, .{ .dir = .{ .io = io, .dir = dir } });
     defer index.deinit();
-    var world = (try world_zig.World.init(arena, &index, .{ .gpa = std.testing.allocator, .io = io, .zig_exe = @import("test_options").zig_exe })).?;
+    var world = (try world_zig.World.init(arena, &index, .{ .gpa = gpa, .io = io, .zig_exe = zig_exe })) orelse return error.NoStd;
     // The list holds both modules, so `builtin` is asked for outright.
-    try std.testing.expect(try world.root("builtin") != null);
+    if (try world.root("builtin") == null) return error.NoBuiltinModule;
     const entries = try catalog.entries(arena, &index, try world.paths());
 
     var counts: std.EnumArray(markers.Class, usize) = .initFill(0);
@@ -134,7 +135,7 @@ test "the golden list for the std of the Zig that builds this" {
     defer dir.close(io);
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    try render(arena, io, dir, found.version.?, &out.writer);
+    try render(gpa, arena, io, dir, found.version.?, test_options.zig_exe, &out.writer);
 
     const path = try arena.print("test/golden/markers-{s}.txt", .{found.version.?});
     const held: []const u8 = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 24)) catch |err| switch (err) {

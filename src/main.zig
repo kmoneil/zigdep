@@ -1836,6 +1836,7 @@ test {
     _ = @import("fix.zig");
     _ = @import("golden.zig");
     _ = @import("history.zig");
+    _ = @import("golden_gen.zig");
     _ = @import("history_gen.zig");
     _ = @import("index.zig");
     _ = @import("language.zig");

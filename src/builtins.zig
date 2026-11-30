@@ -312,18 +312,25 @@ test "the table is what the language reference of the Zig that builds this marks
     defer dir.close(io);
     var index: Index = .init(gpa, .{ .dir = .{ .io = io, .dir = dir } });
     defer index.deinit();
-    const known = try Known.read(&index, @import("check.zig").parseVersion(found.version.?));
+    try std.testing.expect(try agreesWithLangref(arena, &index, found.version.?, html));
+}
 
+/// Whether the table agrees with `html`, the language reference of Zig
+/// `version`, on which builtin functions the std `index` reads deprecates:
+/// the reference marks each row that holds, and only those. Each
+/// disagreement is said on stderr.
+pub fn agreesWithLangref(arena: Allocator, index: *Index, version: []const u8, html: []const u8) !bool {
+    const known = try Known.read(index, @import("check.zig").parseVersion(version));
     const names = try marked(arena, html);
     var ok = true;
     for (names) |name| {
         const at = rowOf(name) orelse {
-            std.debug.print("{s}: the language reference of Zig {s} marks it deprecated, and the table in src/builtins.zig has no row for it\n", .{ name, found.version.? });
+            std.debug.print("{s}: the language reference of Zig {s} marks it deprecated, and the table in src/builtins.zig has no row for it\n", .{ name, version });
             ok = false;
             continue;
         };
         if (known.held[at] == null) {
-            std.debug.print("{s}: the language reference of Zig {s} marks it deprecated, and its row does not hold for this std\n", .{ name, found.version.? });
+            std.debug.print("{s}: the language reference of Zig {s} marks it deprecated, and its row does not hold for this std\n", .{ name, version });
             ok = false;
         }
     }
@@ -332,11 +339,11 @@ test "the table is what the language reference of the Zig that builds this marks
         for (names) |name| {
             if (std.mem.eql(u8, name, row.name)) break;
         } else {
-            std.debug.print("{s}: its row holds for this std, and the language reference of Zig {s} does not mark it deprecated\n", .{ row.name, found.version.? });
+            std.debug.print("{s}: its row holds for this std, and the language reference of Zig {s} does not mark it deprecated\n", .{ row.name, version });
             ok = false;
         }
     }
-    try std.testing.expect(ok);
+    return ok;
 }
 
 test "zig fmt rewrites exactly the builtins the hint says it does" {

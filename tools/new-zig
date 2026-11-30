@@ -1,0 +1,342 @@
+#!/usr/bin/env bash
+# The pass to make when a new Zig is released, done the same way each time:
+#
+#   tools/new-zig <version>
+#   tools/new-zig master
+#
+# Steps, each said as it runs:
+#
+#   1. the release's line in tools/zig-versions.zon, from index.json (a
+#      release only), and its std into _std/ (tools/fetch-std);
+#   2. the compiler itself, for this machine, into _std/.zig/<version>/,
+#      checked against index.json's SHA-256;
+#   3. the golden list for its std, by `zig build golden`, and its diff
+#      against the newest list held; the table of deprecated builtins held
+#      to its language reference;
+#   4. zigdep built with it, then its tests (src/children.zig names every
+#      Ast tag with no `else`, so a new or reshaped tag is a compile error);
+#   5. the history with it as the newest release, and the paths it dropped
+#      that nothing marked and src/history_overlay.zon does not cover;
+#   6. each case under test/cases/deprecated and test/cases/fix compiled
+#      with it: one that no longer compiles uses a name that is gone;
+#   7. the wild corpus (scripts/wild-corpus.sh), checked against the std
+#      in use and against the new one, counts side by side;
+#   8. where the `@deprecated` builtin proposal stands.
+#
+# It ends with a checklist: what it did, what to read, what to do by hand.
+# For a release, steps 1, 3 and 5 change tracked files (the manifest,
+# test/golden/, src/history.bin), to be read as a diff and committed with
+# the rest. For master nothing tracked changes: what it writes is under
+# .zig-cache/new-zig/<version>/, and it is a look at the next release.
+#
+# Exit status: 0 when every step ran and nothing is left to do by hand;
+# 1 when the checklist has something to do by hand; 2 on a usage error,
+# a tool missing, or index.json not to be had.
+set -uo pipefail
+
+usage() {
+	echo "usage: tools/new-zig <version> | master" >&2
+	exit 2
+}
+[ $# -eq 1 ] || usage
+want=$1
+case $want in
+master | [0-9]*.[0-9]*.[0-9]*) ;;
+*) usage ;;
+esac
+
+root=$(git rev-parse --show-toplevel) || exit 2
+cd "$root" || exit 2
+for tool in curl tar jq zig diff sort; do
+	command -v "$tool" >/dev/null || {
+		echo "new-zig: needs $tool" >&2
+		exit 2
+	}
+done
+if command -v sha256sum >/dev/null; then
+	sha256() { sha256sum "$1" | cut -d' ' -f1; }
+elif command -v shasum >/dev/null; then
+	sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+else
+	echo "new-zig: needs sha256sum or shasum" >&2
+	exit 2
+fi
+
+index=$(mktemp) || exit 2
+trap 'rm -f "$index"' EXIT
+curl -fsSL --proto '=https' -o "$index" https://ziglang.org/download/index.json || {
+	echo "new-zig: could not download https://ziglang.org/download/index.json" >&2
+	exit 2
+}
+if [ "$want" = master ]; then
+	key=master
+	version=$(jq -r '.master.version // empty' "$index")
+else
+	key=$want
+	version=$want
+	jq -e --arg v "$want" 'has($v)' "$index" >/dev/null || {
+		echo "new-zig: $want: index.json has no such release" >&2
+		exit 2
+	}
+fi
+[ -n "$version" ] || {
+	echo "new-zig: index.json's $key entry has no version" >&2
+	exit 2
+}
+
+work=$root/.zig-cache/new-zig/$version
+mkdir -p "$work" || exit 2
+did=()
+to_read=()
+to_do=()
+step() { printf '\n== %s\n' "$*"; }
+
+# --- 1. The manifest and the std -------------------------------------------
+
+step "1. tools/zig-versions.zon and _std/"
+manifest=tools/zig-versions.zon
+if [ "$key" = master ]; then
+	if tools/fetch-std --master; then
+		std_dir=_std/master
+		did+=("fetched master's std into $std_dir ($version)")
+	else
+		to_do+=("tools/fetch-std --master failed: see its messages above")
+	fi
+elif grep -q "\"$version\"" "$manifest"; then
+	echo "$manifest has $version already"
+else
+	last=$(grep -o '\.version = "[^"]*"' "$manifest" | tail -1 | cut -d'"' -f2)
+	if [ "$(printf '%s\n%s\n' "$last" "$version" | sort -V | tail -1)" != "$version" ]; then
+		to_do+=("$version is older than $last, the manifest's last: put its line in order by hand ($manifest says how)")
+	elif [ "$(tail -1 "$manifest")" != "}" ]; then
+		to_do+=("$manifest does not end with a line that is \`}\`: add $version's line by hand")
+	else
+		url=$(jq -r --arg v "$version" '.[$v].src.tarball' "$index")
+		hash=$(jq -r --arg v "$version" '.[$v].src.shasum' "$index")
+		{
+			sed '$d' "$manifest"
+			printf '    .{ .version = "%s", .url = "%s", .sha256 = "%s" },\n}\n' "$version" "$url" "$hash"
+		} >"$work/manifest" && mv "$work/manifest" "$manifest"
+		did+=("added $version to $manifest: check its url and sha256 against https://ziglang.org/download/ by eye, as its comment asks")
+	fi
+fi
+if [ "$key" != master ]; then
+	if tools/fetch-std; then
+		std_dir=_std/$version
+		did+=("fetched every release's std into _std/")
+	else
+		to_do+=("tools/fetch-std failed: see its messages above")
+	fi
+fi
+
+# --- 2. The compiler -------------------------------------------------------
+
+step "2. the $version compiler for this machine"
+case $(uname -m) in
+arm64 | aarch64) arch=aarch64 ;;
+x86_64 | amd64) arch=x86_64 ;;
+*) arch=$(uname -m) ;;
+esac
+case $(uname -s) in
+Darwin) os=macos ;;
+Linux) os=linux ;;
+*) os=$(uname -s | tr '[:upper:]' '[:lower:]') ;;
+esac
+host=$arch-$os
+zig_dir=$root/_std/.zig/$version
+new_zig=
+url=$(jq -r --arg k "$key" --arg h "$host" '.[$k][$h].tarball // empty' "$index")
+hash=$(jq -r --arg k "$key" --arg h "$host" '.[$k][$h].shasum // empty' "$index")
+if [ -z "$url" ] || [ -z "$hash" ]; then
+	to_do+=("index.json has no $host build of $version: steps 3 to 6 need one")
+elif [ -x "$zig_dir/zig" ] && [ "$(cat "$zig_dir/SHA256" 2>/dev/null)" = "$hash" ]; then
+	new_zig=$zig_dir/zig
+	echo "$zig_dir has it already"
+else
+	tarball=$work/$(basename "$url")
+	echo "downloading $url"
+	if ! curl -fsSL --proto '=https' -o "$tarball" "$url"; then
+		to_do+=("could not download $url")
+	elif [ "$(sha256 "$tarball")" != "$hash" ]; then
+		to_do+=("$tarball is not what index.json says (SHA-256): refused, and left there to look at")
+	else
+		tar -tJf "$tarball" >"$work/list"
+		top=$(cut -d/ -f1 "$work/list" | sort -u)
+		if grep -qE '^/|(^|/)\.\.(/|$)' "$work/list" || [ "$(printf '%s\n' "$top" | wc -l)" -ne 1 ]; then
+			to_do+=("$tarball: refused: an entry is absolute, has a '..', or is not under one directory")
+		else
+			stage=$(mktemp -d "$root/_std/.stage.XXXXXX")
+			if tar -xJf "$tarball" -C "$stage" && echo "$hash" >"$stage/$top/SHA256" &&
+				mkdir -p "$root/_std/.zig" && rm -rf "${zig_dir:?}" && mv "$stage/$top" "$zig_dir"; then
+				new_zig=$zig_dir/zig
+				rm -f "$tarball"
+				did+=("unpacked the $host compiler into $zig_dir")
+			else
+				to_do+=("$tarball could not be unpacked into $zig_dir")
+			fi
+			rm -rf "$stage"
+		fi
+	fi
+fi
+[ -n "$new_zig" ] && "$new_zig" version
+
+# --- 3. The golden list ----------------------------------------------------
+
+step "3. the golden list of $version's std"
+if [ -n "$new_zig" ]; then
+	if [ "$key" = master ]; then golden_dir=$work/golden; else golden_dir=test/golden; fi
+	golden=$golden_dir/markers-$version.txt
+	zig build golden -- "$new_zig" "$golden_dir" >/dev/null 2>"$work/golden.log"
+	golden_status=$?
+	cat "$work/golden.log"
+	if [ ! -f "$golden" ]; then
+		to_do+=("zig build golden could not read $version's std: $work/golden.log")
+	else
+		did+=("wrote $golden")
+		previous=$(ls test/golden/markers-*.txt | grep -v "markers-$version.txt" | sort -V | tail -1)
+		rows() { grep -v '^#' "$1" | cut -f1-6 | sort; }
+		diff <(rows "$previous") <(rows "$golden") >"$work/golden.diff"
+		gained=$(grep -c '^>' "$work/golden.diff")
+		lost=$(grep -c '^<' "$work/golden.diff")
+		echo "against $previous: $gained rows new or changed, $lost gone or changed"
+		if [ "$gained$lost" != 00 ]; then
+			head -40 "$work/golden.diff"
+			to_read+=("$work/golden.diff: the markers $version reads differently from $(basename "$previous"), where each is declared left out: new phrasings and classes to decide (t6), builtin-module rows (<builtin>) to give a case (t8)")
+		fi
+		[ "$golden_status" -eq 0 ] || to_do+=("src/builtins.zig's table and $version's language reference disagree (above, $work/golden.log): a row to add, or one that no longer holds (t9)")
+	fi
+fi
+
+# --- 4. zigdep built with it -----------------------------------------------
+
+step "4. zigdep built and tested with $version"
+if [ -n "$new_zig" ]; then
+	if "$new_zig" build --prefix "$work/out" --cache-dir "$work/cache" >"$work/build.log" 2>&1; then
+		did+=("zigdep builds with $version")
+		if "$new_zig" build test --cache-dir "$work/cache" >"$work/test.log" 2>&1; then
+			did+=("zigdep's tests pass with $version")
+		else
+			grep -m 20 -E 'error|FAIL' "$work/test.log"
+			to_do+=("zigdep's tests fail with $version: $work/test.log")
+		fi
+	else
+		errors=$(grep -c ': error: ' "$work/build.log")
+		grep -m 20 ': error: ' "$work/build.log"
+		to_do+=("zigdep does not build with $version, $errors errors: $work/build.log. Fix them, then run \`$new_zig build test\`")
+	fi
+fi
+
+# --- 5. The history --------------------------------------------------------
+
+step "5. the history with $version newest"
+if [ -n "${std_dir:-}" ]; then
+	if [ "$key" = master ]; then
+		# The table as it would be: a manifest with master last, and a std
+		# root that has it under its version, beside the releases.
+		rm -rf "$work/std-root" && mkdir -p "$work/std-root"
+		for release in $(grep -o '\.version = "[^"]*"' "$manifest" | cut -d'"' -f2); do
+			ln -s "$root/_std/$release" "$work/std-root/$release"
+		done
+		ln -s "$root/$std_dir" "$work/std-root/$version"
+		{
+			sed '$d' "$manifest"
+			printf '    .{ .version = "%s", .url = "-", .sha256 = "-" },\n}\n' "$version"
+		} >"$work/manifest.zon"
+		zig build-exe -O ReleaseSafe src/history_gen.zig -femit-bin="$work/history-gen" --cache-dir "$work/history-cache" &&
+			"$work/history-gen" "$work/std-root" "$work/manifest.zon" "$work/history.bin" --unmarked >"$work/unmarked.txt" 2>"$work/history.log"
+		history_status=$?
+		table=$work/history.bin
+	else
+		zig build history -- --unmarked >"$work/unmarked.txt" 2>"$work/history.log"
+		history_status=$?
+		table=src/history.bin
+	fi
+	cat "$work/history.log"
+	# A file the parser does not take even mended is read as declaring
+	# nothing: all it had would be called gone.
+	unreadable=$(grep -c "unreadable: " "$work/history.log")
+	[ "$unreadable" -eq 0 ] || to_do+=("$unreadable files of $version's std do not parse with this Zig's parser even mended ($work/history.log): teach src/mend.zig their syntax, as it was taught bitpack, or the history calls all they declare gone")
+	if [ "$history_status" -eq 0 ]; then
+		did+=("wrote $table ($(wc -c <"$table" | tr -d ' ') bytes; src/history.zig's test holds it under 192 KiB)")
+		count=$(wc -l <"$work/unmarked.txt" | tr -d ' ')
+		head -30 "$work/unmarked.txt"
+		[ "$count" -eq 0 ] || to_read+=("$work/unmarked.txt: $count paths $version dropped with no marker and no overlay entry: one in src/history_overlay.zon, citing the release notes, for each the notes give a replacement (t21, t35). The CPU models under std.Target.<arch>.cpu come from LLVM: they need none")
+	else
+		to_do+=("the history could not be made with $version: see the messages above")
+	fi
+fi
+
+# --- 6. The cases ----------------------------------------------------------
+
+step "6. the deprecated and fix cases compiled with $version"
+if [ -n "$new_zig" ]; then
+	: >"$work/cases.txt"
+	root_broken=false
+	for case in test/cases/deprecated/*.zig test/cases/fix/*.zig; do
+		if ! "$new_zig" build-obj -fno-emit-bin --cache-dir "$work/cache" --dep case -Mroot=test/case_root.zig "-Mcase=$case" >/dev/null 2>"$work/case.err"; then
+			if grep -q '^test/case_root.zig:' "$work/case.err"; then
+				root_broken=true
+				head -5 "$work/case.err"
+				break
+			fi
+			printf '%s\t%s\n' "$case" "$(grep -m 1 ': error: ' "$work/case.err")" >>"$work/cases.txt"
+		fi
+	done
+	rm -f "$work/case.err"
+	if $root_broken; then
+		to_do+=("test/case_root.zig does not compile with $version (above): fix it, then run this again for step 6")
+	else
+		count=$(wc -l <"$work/cases.txt" | tr -d ' ')
+		did+=("compiled every deprecated and fix case with $version: $count do not compile")
+		cat "$work/cases.txt"
+		[ "$count" -eq 0 ] || to_do+=("$work/cases.txt: a case whose deprecated name $version no longer has goes to test/cases/removed/, its finding now \`removed\`; a fix pair's .fixed side that fails uses a replacement that is gone too (t4)")
+	fi
+fi
+
+# --- 7. The corpus ---------------------------------------------------------
+
+step "7. the wild corpus, against the std in use and against $version's"
+if [ ! -d .wild ]; then
+	to_do+=("no .wild/: scripts/wild-corpus.sh clones the corpus; then run this again for step 7")
+elif [ -z "${std_dir:-}" ]; then
+	to_do+=("no std for $version in _std/: step 7 needs step 1")
+elif zig build >/dev/null 2>&1; then
+	summary() { (cd "$1" && "$root/zig-out/bin/zigdep" --summary "${@:2}" . 2>&1 >/dev/null | grep -o '[0-9]* findings.*'); }
+	# With the new compiler, zigdep reads the `builtin` module it writes
+	# and knows its version; with --zig-lib-dir it asks no zig, and what
+	# is under `builtin` is not checked.
+	if [ -n "$new_zig" ]; then against=(--zig-exe "$new_zig"); else against=(--zig-lib-dir "$root/$std_dir"); fi
+	printf '%-28s %-48s %s\n' project "now" "with $version"
+	for dir in .wild/*/; do
+		printf '%-28s %-48s %s\n' "$(basename "$dir")" "$(summary "$dir")" "$(summary "$dir" "${against[@]}")"
+	done | tee "$work/corpus.txt"
+	did+=("checked the corpus against $version's std: $work/corpus.txt")
+	to_read+=("$work/corpus.txt: a project with many more findings against $version is the upgrade's to-do list; scripts/read-sample.sh picks some to read by hand (t27)")
+	[ -n "$new_zig" ] || to_read+=("step 7 ran with --zig-lib-dir, so no use of \`builtin\` was checked against $version: its counts are low by those")
+	[ "$key" = master ] && to_read+=("for master, zigdep's embedded history ends at $(grep -o '\.version = "[^"]*"' "$manifest" | tail -1 | cut -d'"' -f2): a name it deprecates that master removed is reported by neither rule, so master's counts are low by those (t24)")
+else
+	to_do+=("zigdep does not build with the zig on the PATH, for step 7")
+fi
+if [ "$key" != master ]; then
+	to_do+=("once zigdep builds and its tests pass with $version: build.zig.zon's minimum_zig_version to $version, the CI's Zig to $version (docs/ci.md), and commit with the manifest line, test/golden/markers-$version.txt and src/history.bin")
+fi
+
+# --- 8. The @deprecated proposal -------------------------------------------
+
+step "8. codeberg.org/ziglang/zig/issues/36703, a @deprecated builtin"
+issue=$(curl -fsSL --proto '=https' https://codeberg.org/api/v1/repos/ziglang/zig/issues/36703 2>/dev/null |
+	jq -r '"\(.state), updated \(.updated_at): \(.title)"' 2>/dev/null)
+echo "${issue:-could not be read}"
+to_read+=("issue 36703 is ${issue:-not to be read here: look at https://codeberg.org/ziglang/zig/issues/36703}. If @deprecated landed, the classifier gains a marker that needs no prose reading and the compiler does part of this tool's work for std: say what is left for zigdep (other versions, removed names, --fix, the agent loop)")
+
+# --- The checklist ---------------------------------------------------------
+
+printf '\n== Checklist for %s\n' "$version"
+printf '\nDone:\n'
+for line in "${did[@]+"${did[@]}"}"; do printf '  [x] %s\n' "$line"; done
+printf '\nTo read:\n'
+for line in "${to_read[@]+"${to_read[@]}"}"; do printf '  [ ] %s\n' "$line"; done
+printf '\nTo do by hand:\n'
+for line in "${to_do[@]+"${to_do[@]}"}"; do printf '  [ ] %s\n' "$line"; done
+[ ${#to_do[@]} -eq 0 ] && printf '  (nothing)\n'
+[ ${#to_do[@]} -eq 0 ]

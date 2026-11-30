@@ -311,6 +311,18 @@ checked against the SHA-256 pinned there before anything in it is read,
 for the history of what each release had. `--master` adds the newest
 master build.
 
+`tools/new-zig <version>` is the pass to make when a Zig is released, done
+the same way each time, and `tools/new-zig master` is a look at the next
+one. It adds the release to the manifest and fetches its std, downloads
+that compiler for this machine (checked against index.json), writes the
+golden list of its std (`zig build golden`) with the diff against the last,
+holds the table of deprecated builtins to its language reference, builds
+and tests zigdep with it, makes the history with it newest and lists the
+paths it dropped that nothing marked (`history-gen --unmarked`), compiles
+each deprecated and fix case with it, and checks the wild corpus against
+it. It ends with a checklist: what it did, what to read, what to do by
+hand.
+
 `test/cases/` holds the cases, in the form of the Zig compiler's own: source,
 then `// error` and the findings expected, or `// compile`. Each is compiled
 too: one under `deprecated/` has to compile. `test/golden/` holds how every

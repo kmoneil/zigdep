@@ -121,6 +121,23 @@ pub fn build(b: *std.Build) void {
     history_check.has_side_effects = true;
     b.step("history-check", "Fail when src/history.bin is not what _std/ gives").dependOn(&history_check.step);
 
+    // `zig build golden -- <zig exe> <out dir>`: the golden list for the std
+    // of another Zig, read by this build: tools/new-zig reads a new
+    // release's with it before zigdep builds with that Zig.
+    const golden_gen = b.addExecutable(.{
+        .name = "golden-gen",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/golden_gen.zig"),
+            .target = b.graph.host,
+            .optimize = .safe,
+        }),
+    });
+    const golden = b.addRunArtifact(golden_gen);
+    golden.setCwd(b.path("."));
+    golden.addPassthruArgs();
+    golden.has_side_effects = true;
+    b.step("golden", "Write the golden list for another Zig's std (args: <zig exe> <out dir>)").dependOn(&golden.step);
+
     // `zig build release`: every release binary, built safe so the checks
     // that make a crash a report rather than a wrong answer stay in, into
     // zig-out/release/.

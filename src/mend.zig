@@ -14,11 +14,18 @@
 //!   history sees that the container had one, and does not call what came
 //!   through it absent.
 //! - `async f(x)` and `await f` are gone: the words become spaces. As a
-//!   name (`.async`, `io.async(...)`, an enum's `async`) they stay.
+//!   name (`.async`, `io.async(...)`, an enum's `async`, a call
+//!   `await(x)` with the `(` touching, as std writes since 0.16) they stay.
 //! - An inline assembly's clobbers were strings, `: "cc", "memory"`; they
 //!   become `.{}`.
 //! - A tab, once allowed in a comment, is an invalid token: it becomes a
 //!   space.
+//!
+//! And what a newer Zig's std writes that this parser does not take, so
+//! that `--zig-lib-dir` can point at a std newer than the build:
+//!
+//! - `bitpack struct` and `bitpack union`, as 0.18.0-dev writes `packed`,
+//!   become `packed struct` and `packed union`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -65,7 +72,9 @@ fn editAt(arena: Allocator, text: []const u8, tokens: []const Token, i: *usize) 
     switch (token.tag) {
         .asterisk => if (repeats(tokens, i.*)) return .{ .start = token.loc.start, .end = token.loc.end, .text = " " },
         .identifier => if (before != .period) {
-            const instead = wordInstead(text[token.loc.start..token.loc.end], after) orelse return null;
+            // `await(x)`, the `(` touching: a call of a function of that name.
+            const call = after == .l_paren and tokens[i.* + 1].loc.start == token.loc.end;
+            const instead = wordInstead(text[token.loc.start..token.loc.end], if (call) .invalid else after) orelse return null;
             return .{ .start = token.loc.start, .end = token.loc.end, .text = instead };
         },
         .string_literal => if (before == .colon and (after == .comma or after == .r_paren) and inAsm(tokens, i.*)) return try clobbers(arena, text, tokens, i),
@@ -79,6 +88,7 @@ fn editAt(arena: Allocator, text: []const u8, tokens: []const Token, i: *usize) 
 /// token that follows it.
 fn wordInstead(name: []const u8, after: Token.Tag) ?[]const u8 {
     if (std.mem.eql(u8, name, "usingnamespace")) return "const @\"" ++ using_name ++ "\" =";
+    if (std.mem.eql(u8, name, "bitpack")) return if (after == .keyword_struct or after == .keyword_union) "packed" else null;
     if (!std.mem.eql(u8, name, "async") and !std.mem.eql(u8, name, "await")) return null;
     // Before an operand it is the keyword; anywhere else, a name.
     return if (startsOperand(after)) "     " else null;
@@ -205,6 +215,38 @@ test "mend: usingnamespace becomes a declaration of that name; async, await and 
         \\    _ =       frame;
         \\}
         \\// a tab in a comment
+        \\
+    );
+}
+
+test "mend: await( touching is a call of a function of that name" {
+    try expectMended(
+        \\fn f() void {
+        \\    _ = await (frame);
+        \\    await(ev, future);
+        \\}
+        \\
+    ,
+        \\fn f() void {
+        \\    _ =       (frame);
+        \\    await(ev, future);
+        \\}
+        \\
+    );
+}
+
+test "mend: a newer Zig's bitpack is packed; bitpack as a name stays" {
+    try expectMended(
+        \\pub const Flags = bitpack struct(u8) { a: bool, _: u7 };
+        \\const U = bitpack union { a: u8, b: i8 };
+        \\const bitpack = 1;
+        \\const x = bitpack + 1;
+        \\
+    ,
+        \\pub const Flags = packed struct(u8) { a: bool, _: u7 };
+        \\const U = packed union { a: u8, b: i8 };
+        \\const bitpack = 1;
+        \\const x = bitpack + 1;
         \\
     );
 }

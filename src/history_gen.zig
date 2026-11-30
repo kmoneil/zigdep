@@ -2,14 +2,17 @@
 //! `tools/zig-versions.zon` names, as `tools/fetch-std` left it in
 //! `_std/`, and folds what each one has into the table zigdep embeds.
 //!
-//!     history-gen <std root> <manifest> <out> [--stats]
+//!     history-gen <std root> <manifest> <out> [--stats | --check | --unmarked]
 //!
 //! Writes the table, deflated, to <out>: src/history.bin. With `--check`,
 //! writes nothing and exits 1 if <out> is not what it would write. With `--stats`,
 //! says per release how many files it read, how many had to be mended to
 //! parse, and how many public paths and marked declarations it has, and
 //! how large the table is. A file that does not parse even mended is
-//! always said, with where it stops.
+//! always said, with where it stops. With `--unmarked`, also lists on
+//! stdout each path the newest release no longer has that no release
+//! marked and no entry of src/history_overlay.zon covers: what the release
+//! notes must say took its place (tools/new-zig asks for it).
 
 const std = @import("std");
 const Io = std.Io;
@@ -163,17 +166,11 @@ pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = (try init.minimal.args.toSlice(arena))[1..];
-    if (args.len < 3 or args.len > 4) {
-        std.debug.print("usage: history-gen <std root> <manifest> <out> [--stats | --check]\n", .{});
+    const flag = flagOf(args) orelse {
+        std.debug.print("usage: history-gen <std root> <manifest> <out> [--stats | --check | --unmarked]\n", .{});
         return 2;
-    }
-    const flag: []const u8 = if (args.len == 4) args[3] else "";
-    const stats = std.mem.eql(u8, flag, "--stats");
-    const check = std.mem.eql(u8, flag, "--check");
-    if (flag.len > 0 and !stats and !check) {
-        std.debug.print("usage: history-gen <std root> <manifest> <out> [--stats | --check]\n", .{});
-        return 2;
-    }
+    };
+    const stats = flag == .stats;
     const cwd = Io.Dir.cwd();
     const manifest_text = try cwd.readFileAllocOptions(io, args[1], arena, .limited(1 << 20), .of(u8), 0);
     const listed = try versions.parse(gpa, arena, args[1], manifest_text);
@@ -204,12 +201,41 @@ pub fn main(init: std.process.Init) !u8 {
     try history.encode(&plain.writer, table);
     const deflated = try history.deflate(gpa, plain.written());
     defer gpa.free(deflated);
-    if (check) return checkAgainst(arena, io, args[2], deflated);
+    if (flag == .check) return checkAgainst(arena, io, args[2], deflated);
     try cwd.writeFile(io, .{ .sub_path = args[2], .data = deflated });
+    if (flag == .unmarked) try listUnmarked(io, table);
     if (stats) std.debug.print("{s}: {d} paths of {d} releases, {d} re-exports; {d} bytes, {d} deflated\n", .{
         args[2], table.entries.len, table.releases.len, table.reexports.len, plain.written().len, deflated.len,
     });
     return 0;
+}
+
+const Flag = enum { none, stats, check, unmarked };
+
+/// The flag after the three paths, or null when the arguments are not
+/// those `main` takes.
+fn flagOf(args: []const []const u8) ?Flag {
+    if (args.len == 3) return .none;
+    if (args.len != 4 or !std.mem.startsWith(u8, args[3], "--")) return null;
+    const flag = std.meta.stringToEnum(Flag, args[3][2..]) orelse return null;
+    return if (flag == .none) null else flag;
+}
+
+test flagOf {
+    try std.testing.expectEqual(Flag.none, flagOf(&.{ "a", "b", "c" }).?);
+    try std.testing.expectEqual(Flag.unmarked, flagOf(&.{ "a", "b", "c", "--unmarked" }).?);
+    try std.testing.expectEqual(null, flagOf(&.{ "a", "b", "c", "--none" }));
+    try std.testing.expectEqual(null, flagOf(&.{ "a", "b", "c", "stats" }));
+    try std.testing.expectEqual(null, flagOf(&.{ "a", "b" }));
+}
+
+/// `--unmarked`: the list on stdout, how many on stderr.
+fn listUnmarked(io: Io, table: history.Table) !void {
+    var buffer: [4096]u8 = undefined;
+    var stdout = Io.File.stdout().writerStreaming(io, &buffer);
+    const count = try sayUnmarked(&stdout.interface, table);
+    try stdout.interface.flush();
+    std.debug.print("{d} paths gone from {s} unmarked, with no overlay entry\n", .{ count, table.releases[table.releases.len - 1] });
 }
 
 /// Whether the table at `path` is `made`, byte for byte: 0 when it is,
@@ -225,6 +251,57 @@ fn checkAgainst(arena: Allocator, io: Io, path: []const u8, made: []const u8) !u
     if (std.mem.eql(u8, there, made)) return 0;
     std.debug.print("history-gen: {s} is not what _std/ gives ({d} bytes there, {d} made): zig build history writes it anew\n", .{ path, there.len, made.len });
     return 1;
+}
+
+/// Writes to `w` each path the newest release of `table` no longer has,
+/// that no release marked and src/history_overlay.zon does not cover, with
+/// the last release that had it, a line each; returns how many. A member
+/// of a container that went too, marked or not, is left to its container.
+fn sayUnmarked(w: *Io.Writer, table: history.Table) !usize {
+    if (table.releases.len < 2) return 0;
+    const newest: u8 = @intCast(table.releases.len - 1);
+    var count: usize = 0;
+    for (table.entries) |entry| {
+        if (!goneUnmarked(entry, newest)) continue;
+        if (std.mem.findScalarLast(u8, entry.path, '.')) |dot| {
+            if (table.find(entry.path[0..dot])) |parent| if (goneIn(parent, newest)) continue;
+        }
+        if (history.instead(table, entry.path) != null) continue;
+        try w.print("{s}\t{s}\n", .{ entry.path, table.releases[newest - 1] });
+        count += 1;
+    }
+    return count;
+}
+
+/// Whether `entry` was last in the release before `newest`.
+fn goneIn(entry: history.Entry, newest: u8) bool {
+    return entry.spans[entry.spans.len - 1].last + 1 == newest;
+}
+
+/// Whether `entry` was last in the release before `newest`, and that
+/// release did not mark it or leave a compile error in its place.
+fn goneUnmarked(entry: history.Entry, newest: u8) bool {
+    const last = entry.spans[entry.spans.len - 1];
+    return goneIn(entry, newest) and last.since == null and last.compile_error == null and last.class == null;
+}
+
+test sayUnmarked {
+    const spans = [_]history.Span{.{ .first = 0, .last = 0 }};
+    const marked = [_]history.Span{.{ .first = 0, .last = 0, .since = 0, .class = .deprecated }};
+    const table: history.Table = .{
+        .releases = &.{ "0.1.0", "0.2.0" },
+        .entries = &.{
+            .{ .path = "std.gone", .spans = &spans },
+            .{ .path = "std.gone.member", .spans = &spans },
+            .{ .path = "std.marked", .spans = &marked },
+            .{ .path = "std.marked.member", .spans = &spans },
+            .{ .path = "std.thing.left", .spans = &spans },
+        },
+    };
+    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try std.testing.expectEqual(2, try sayUnmarked(&out.writer, table));
+    try std.testing.expectEqualStrings("std.gone\t0.1.0\nstd.thing.left\t0.1.0\n", out.written());
 }
 
 /// Says on stderr what was read of `release`.
