@@ -45,6 +45,7 @@ pub fn left(buf: []u8, b: *std.Build, text: []const u8) []const u8 {
 // :9:27: error: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
 // :10:20: error: deprecated: std.mem.indexOf, use std.mem.find
 // :17:21: error: deprecated: std.builtin.OptimizeMode, use std.lang.Optimize
+// :17:45: error: deprecated: std.lang.Optimize.Debug, use .debug
 // :19:19: error: deprecated: std.ArrayListUnmanaged, use std.ArrayList
 // :21:19: error: deprecated: std.fs.path, use std.Io.Dir.path
 // :21:36: error: deprecated: std.fs.path, use std.Io.Dir.path

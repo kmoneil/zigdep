@@ -1,0 +1,31 @@
+//! A field, an enum tag or a decl literal, written with no path: found
+//! where syntax gives what it is a member of, its result type.
+
+const std = @import("std");
+const builtin = @import("builtin");
+
+/// An annotation: a decl literal std marks, and what it is to be.
+pub const fast: std.lang.Optimize = .ReleaseFast;
+
+pub fn build(b: *std.Build) void {
+    // An argument of a std function whose parameter type the index has,
+    // a field of it, and a union's field in that.
+    const module = b.createModule(.{
+        .root_source_file = .{ .cwd_relative = "src/main.zig" },
+        .optimize = .ReleaseSafe,
+    });
+    const exe = b.addExecutable(.{ .name = "app", .root_module = module });
+    const run = b.addRunArtifact(exe);
+    // Assigned to a field whose type is known: a union's tag.
+    run.stdio = .zig_test;
+    // `anytype`: the options' type is not known, so nothing is said of
+    // what is in them.
+    _ = b.dependency("x", .{ .optimize = .ReleaseSmall });
+}
+
+// error
+//
+// :8:38: error: deprecated: std.lang.Optimize.ReleaseFast, use .fast
+// :14:33: error: deprecated: std.Build.LazyPath.cwd_relative, use std.Build.Graph.cwdRelativePath
+// :15:22: error: deprecated: std.lang.Optimize.ReleaseSafe, use .safe
+// :20:18: error: deprecated: std.Build.Step.Run.StdIo.zig_test, use std.Build.Step.Run.StdIo.protocol

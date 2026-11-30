@@ -42,6 +42,15 @@ type would take running code to know (an `anytype`, what a `for` captures,
 the result of a generic's method) is not reported, and neither is a type
 from another file of the project.
 
+A field, an enum tag or a decl literal written with no path is reported
+where the code says what it is a member of: an annotation, `T{ ... }`, an
+argument of a function whose parameter type is written
+(`b.createModule(.{ .optimize = .ReleaseSafe })` reaches
+`std.lang.Optimize.ReleaseSafe`, use `.safe`), an assignment, or a
+comparison, where a decl literal does not compile at all:
+`builtin.mode == .Debug` is `removed`, use `.debug`. An `anytype`
+parameter says nothing: the options of `b.dependency` are not checked.
+
 The builtin functions the language deprecates are reported too
 (`@intFromEnum`, use `@backingInt` or `@bitCast`), with a hint for those
 `zig fmt` rewrites on its own.

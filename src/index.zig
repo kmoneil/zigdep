@@ -291,11 +291,16 @@ pub const Index = struct {
     /// container the index can find: a slice, an `anytype`, a parameter.
     pub fn typeOf(index: *Index, id: DeclId) Error!?ContainerId {
         if (index.types.get(id)) |known| return known;
+        // Null while it is worked out, so an alias of itself ends.
+        try index.types.put(index.arena_state.allocator(), id, null);
         const d = index.decl(id).*;
         const found: ?ContainerId = if (writtenType(index.treeOf(d.container), d)) |type_node|
             try index.typeAt(d.container, type_node)
-        else
-            null;
+        else if (try index.aliasOf(id)) |target| switch (index.decl(target).kind) {
+            // `pub const mode = optimize;`: the type of the value it names.
+            .constant, .variable => try index.typeOf(target),
+            .function, .field => null,
+        } else null;
         try index.types.put(index.arena_state.allocator(), id, found);
         return found;
     }
@@ -1151,7 +1156,8 @@ test "typeOf: a field's type, an annotation and a return type, with `*`, `?` and
     // not read, and a generic's parameter is not followed.
     try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.name"));
     try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.Step.Run.args"));
-    try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.unsaid"));
+    // Another name for a typed value has its type.
+    try std.testing.expectEqual(build, try typeOfPath(&index, root, "Build.unsaid"));
     try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.Maker.make"));
     // A namespace is no value.
     try std.testing.expectEqual(null, try typeOfPath(&index, root, "Build.Step"));

@@ -116,6 +116,7 @@ const Walker = struct {
     /// calls: part of a path that was looked at whole from above.
     fn visit(w: *Walker, node: Node.Index, in_path: bool) Index.Error!void {
         const tree = w.tree;
+        try w.checkResults(node);
         if (try w.visitScope(node)) return;
         const tag = tree.nodeTag(node);
         switch (tag) {
@@ -710,6 +711,152 @@ const Walker = struct {
 
     /// The member `name` of `in` that code in the file being checked can
     /// use: a pub one, or any of the file's own.
+    /// Checks what in `node` has a result type `node` gives it, the way a
+    /// field, an enum tag or a decl literal is written with no path: the
+    /// initializer of a declaration with a type, the fields of `T{ ... }`,
+    /// the arguments of a call of a function the index has, the other side
+    /// of `==` and `!=`, and what is assigned to a value whose type is known.
+    fn checkResults(w: *Walker, node: Node.Index) Index.Error!void {
+        const tree = w.tree;
+        var buffer: [2]Node.Index = undefined;
+        var call_buffer: [1]Node.Index = undefined;
+        if (tree.fullVarDecl(node)) |decl| {
+            const expected = try w.typeAt(decl.ast.type_node.unwrap() orelse return) orelse return;
+            return w.checkResult(decl.ast.init_node.unwrap() orelse return, expected, .exact);
+        }
+        if (tree.fullStructInit(&buffer, node)) |init| {
+            const expected = try w.typeAt(init.ast.type_expr.unwrap() orelse return) orelse return;
+            return w.checkFields(init.ast.fields, expected, .exact);
+        }
+        if (tree.fullCall(&call_buffer, node)) |call| return w.checkArguments(call);
+        switch (tree.nodeTag(node)) {
+            .equal_equal, .bang_equal => {
+                const lhs, const rhs = tree.nodeData(node).node_and_node;
+                if (try w.typeOf(lhs)) |expected| try w.checkCompared(rhs, expected);
+                if (try w.typeOf(rhs)) |expected| try w.checkCompared(lhs, expected);
+            },
+            // `run.stdio = .zig_test;`
+            .assign => {
+                const lhs, const rhs = tree.nodeData(node).node_and_node;
+                if (try w.typeOf(lhs)) |expected| try w.checkResult(rhs, expected, .inferred);
+            },
+            else => {},
+        }
+    }
+
+    /// Checks `node`, whose result type is `expected`, if it is written
+    /// with no type of its own: an enum literal, or `.{ ... }`.
+    fn checkResult(w: *Walker, node: Node.Index, expected: ContainerId, confidence: Confidence) Index.Error!void {
+        const tree = w.tree;
+        // Not std's to mark.
+        if (w.world.index.sameFile(expected, w.file)) return;
+        var buffer: [2]Node.Index = undefined;
+        if (tree.nodeTag(node) == .enum_literal) return w.reportNamed(tree.nodeMainToken(node), expected, confidence, .literal);
+        const init = tree.fullStructInit(&buffer, node) orelse return;
+        // `T{ ... }` is checked as its own type says.
+        if (init.ast.type_expr != .none) return;
+        try w.checkFields(init.ast.fields, expected, confidence);
+    }
+
+    /// Checks `node`, compared with a value of type `expected`, if it is an
+    /// enum literal. There it has to be a tag: a declaration std marks
+    /// deprecated, the old name of one (`.Debug` of `std.lang.Optimize`),
+    /// does not compile.
+    fn checkCompared(w: *Walker, node: Node.Index, expected: ContainerId) Index.Error!void {
+        const tree = w.tree;
+        const index = w.world.index;
+        if (tree.nodeTag(node) != .enum_literal or index.sameFile(expected, w.file)) return;
+        const token = tree.nodeMainToken(node);
+        const name = index_zig.identifier(tree, token);
+        const member = w.memberOf(expected, name) orelse return;
+        if (index.decl(member).kind == .field) return w.reportNamed(token, expected, .inferred, .literal);
+        _ = try w.world.deprecation(member) orelse return;
+        const type_path = (try w.world.paths()).paths.get(expected) orelse return;
+        const item = try w.arena.print("{s}.{s}", .{ type_path, name });
+        const literal = try w.literalOf(member);
+        const message = if (literal) |tag|
+            try w.arena.print("{s} is a declaration, and a comparison takes a tag: use {s}", .{ item, tag })
+        else
+            try w.arena.print("{s} is a declaration, and a comparison takes a tag", .{item});
+        try w.addRemoved(token, item, message, literal);
+    }
+
+    /// Checks the field names of a struct initializer of type `expected`,
+    /// and each value as that field's type says.
+    fn checkFields(w: *Walker, fields: []const Node.Index, expected: ContainerId, confidence: Confidence) Index.Error!void {
+        const tree = w.tree;
+        const index = w.world.index;
+        if (index.sameFile(expected, w.file)) return;
+        for (fields) |value| {
+            // `.name = value`: the name is two tokens before the value.
+            const name_token = tree.firstToken(value) - 2;
+            try w.reportNamed(name_token, expected, confidence, .field);
+            const member = w.memberOf(expected, index_zig.identifier(tree, name_token)) orelse continue;
+            if (index.decl(member).kind != .field) continue;
+            try w.checkResult(value, try index.typeOf(member) orelse continue, confidence);
+        }
+    }
+
+    /// Checks the arguments of `call` as the parameters of what it calls
+    /// say, when the index has the function: `b.addExecutable(.{ ... })`
+    /// reaches `ExecutableOptions`. A parameter that is `anytype` says
+    /// nothing.
+    fn checkArguments(w: *Walker, call: Ast.full.Call) Index.Error!void {
+        const index = w.world.index;
+        const function = try w.callee(call.ast.fn_expr) orelse return;
+        const decl = index.decl(function);
+        const tree = &index.fileOf(function).tree;
+        var buffer: [1]Node.Index = undefined;
+        const proto = tree.fullFnProto(&buffer, decl.node) orelse return;
+        // A method called on a value: the value is the first parameter.
+        var skip: usize = @intFromBool(w.tree.nodeTag(call.ast.fn_expr) == .field_access and
+            try w.typeOf(w.tree.nodeData(call.ast.fn_expr).node_and_token[0]) != null);
+        var params = proto.iterate(tree);
+        var at: usize = 0;
+        while (params.next()) |param| {
+            if (skip > 0) {
+                skip -= 1;
+                continue;
+            }
+            if (at == call.ast.params.len) break;
+            const arg = call.ast.params[at];
+            at += 1;
+            const expected = try index.typeAt(decl.container, param.type_expr orelse continue) orelse continue;
+            try w.checkResult(arg, expected, .inferred);
+        }
+    }
+
+    /// A finding for the name at `token`, a member of `expected` written
+    /// with no path, as a literal or a field name, if it is deprecated.
+    fn reportNamed(w: *Walker, token: Ast.TokenIndex, expected: ContainerId, confidence: Confidence, how: enum { literal, field }) Index.Error!void {
+        const index = w.world.index;
+        const name = index_zig.identifier(w.tree, token);
+        const member = w.memberOf(expected, name) orelse return;
+        // A field name names a field; a literal, a tag or a declaration.
+        if (how == .field and index.decl(member).kind != .field) return;
+        var deprecation = try w.world.deprecation(member) orelse return;
+        const type_path = (try w.world.paths()).paths.get(expected) orelse return;
+        const item = try w.arena.print("{s}.{s}", .{ type_path, name });
+        // `pub const ReleaseSafe: @This() = .safe;`: what it is, written as
+        // it is to be.
+        if (deprecation.replacement == null) {
+            if (try w.literalOf(member)) |literal| deprecation.replacement = .{ .text = literal, .resolved = .none };
+        }
+        try w.add(token, item, item, deprecation, confidence, .{ .left = .inferred });
+    }
+
+    /// The enum literal a declaration is initialized to, as written:
+    /// `.safe`. Null for another initializer.
+    fn literalOf(w: *Walker, id: DeclId) Allocator.Error!?[]const u8 {
+        const index = w.world.index;
+        const decl = index.decl(id);
+        if (decl.kind != .constant) return null;
+        const tree = &index.fileOf(id).tree;
+        const init_node = (tree.fullVarDecl(decl.node) orelse return null).ast.init_node.unwrap() orelse return null;
+        if (tree.nodeTag(init_node) != .enum_literal) return null;
+        return try w.arena.print(".{s}", .{tree.tokenSlice(tree.nodeMainToken(init_node))});
+    }
+
     fn memberOf(w: *const Walker, in: ContainerId, name: []const u8) ?DeclId {
         const index = w.world.index;
         const member = index.member(in, name) orelse return null;

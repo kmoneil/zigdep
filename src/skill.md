@@ -96,8 +96,12 @@ zigdep reports only what it can look up, and never matches a name alone:
 `allocator.dupe` is not `std.Build.dupe`. So silence is not proof. It
 does not report a deprecated member reached through a value whose type
 the file does not write (an `anytype`, what a `for` captures, the result
-of a generic's method, a type from another file), nor a deprecated field
-or enum literal written with no path (`.optimize = .ReleaseSafe`). A
+of a generic's method, a type from another file). A field, an enum tag
+or a decl literal written with no path (`.optimize = .ReleaseSafe`) is
+reported where the code says what it is a member of: an annotation,
+`T{ ... }`, an argument of a function whose parameter type is written, an
+assignment, a comparison. Not through an `anytype` parameter, such as the
+options of `b.dependency`. A
 name that is gone is reported as `removed` when the history zigdep is
 built with has it (releases from 0.11.0), with what took its place; one
 gone from a Zig newer than that history, or never in std, is left to the

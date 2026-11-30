@@ -41,5 +41,6 @@ pub fn left(buf: []u8, b: *std.Build, text: []const u8) []const u8 {
 
 // error
 //
+// :17:38: error: deprecated: std.lang.Optimize.Debug, use .debug
 // :34:13: error: deprecated: std.mem.copyForwards: use @memmove instead
 // :36:11: error: deprecated: std.Build.dupe (b is a std.Build), use std.Build.Graph.dupeString
