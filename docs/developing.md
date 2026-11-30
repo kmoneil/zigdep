@@ -51,6 +51,14 @@ checked against the SHA-256 pinned there before anything in it is read,
 for the history of what each release had. `--master` adds the newest
 master build.
 
+`scripts/zig-vs-libdir.sh` holds `--zig X`, which judges by that history,
+to `--zig-lib-dir _std/X`, which reads X's own std, over each release's
+std, which that release compiles: their exact findings outside `builtin`
+must differ only as `test/zig-vs-libdir.txt` holds, each kind with its
+card (the script's head says which). A new difference is a finding one
+of them gets wrong; a fix that removes some is taken out with `--update`.
+CI's history job runs it.
+
 `tools/new-zig <version>` is the pass to make when a Zig is released, done
 the same way each time, and `tools/new-zig master` is a look at the next
 one. It:

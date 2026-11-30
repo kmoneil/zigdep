@@ -71,6 +71,8 @@ jobs:
           key: zig-std-${{ hashFiles('tools/zig-versions.zon') }}
       - name: the history matches its sources
         run: tools/fetch-std && zig build history-check
+      - name: --zig agrees with each release's own std
+        run: bash scripts/zig-vs-libdir.sh
       # What a project that depends on this tag gets builds (#174).
       - name: builds as a dependency
         run: bash scripts/dependency-build.sh
