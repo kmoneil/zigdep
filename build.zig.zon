@@ -1,6 +1,6 @@
 .{
     .name = .zigdep,
-    .version = "0.2.0",
+    .version = "0.3.0",
     .fingerprint = 0x2ef9d8a06f102f01, // Changing this has security and trust implications.
     .minimum_zig_version = "0.17.1",
     // No dependencies, by design: std.zig.Ast, the compiler's own parser, is
