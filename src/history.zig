@@ -17,8 +17,8 @@ const flate = std.compress.flate;
 
 const markers = @import("markers.zig");
 
-pub const Class = markers.Class;
-pub const Removal = markers.Removal;
+const Class = markers.Class;
+const Removal = markers.Removal;
 
 /// Releases `first` up to `last`, indexes into the table's releases.
 pub const Span = struct {
@@ -40,12 +40,14 @@ pub const Span = struct {
     removal: ?Removal = null,
 };
 
+/// A path the history holds, and the spans of releases it was in.
 pub const Entry = struct {
     path: []const u8,
     /// In order, none touching another.
     spans: []const Span,
 };
 
+/// The history: every release read, and every path it holds.
 pub const Table = struct {
     /// The versions, oldest first.
     releases: []const []const u8,
@@ -122,6 +124,7 @@ fn string16(w: *Writer, text: []const u8) Writer.Error!void {
     try w.writeAll(text);
 }
 
+/// What `decode` and `load` fail with.
 pub const DecodeError = Allocator.Error || error{NotAHistory};
 
 /// The table `bytes`, as `encode` wrote it, holds. Its strings point into
@@ -217,15 +220,16 @@ fn take16(r: *Reader) Reader.Error![]const u8 {
 
 /// `plain` deflated, as the binary embeds it. Allocated with `gpa`, the
 /// caller's to free.
-pub fn deflate(gpa: Allocator, plain: []const u8) (Allocator.Error || Writer.Error)![]u8 {
+pub fn deflate(gpa: Allocator, plain: []const u8) Allocator.Error![]u8 {
     // The compressor needs room to write its header.
     var out: Writer.Allocating = try .initCapacity(gpa, @max(64, plain.len / 2));
     errdefer out.deinit();
     const window = try gpa.alloc(u8, flate.max_window_len);
     defer gpa.free(window);
-    var compress: flate.Compress = try .init(&out.writer, window, .raw, .best);
-    try compress.writer.writeAll(plain);
-    try compress.finish();
+    // What it writes to can fail only for want of memory.
+    var compress: flate.Compress = flate.Compress.init(&out.writer, window, .raw, .best) catch return error.OutOfMemory;
+    compress.writer.writeAll(plain) catch return error.OutOfMemory;
+    compress.finish() catch return error.OutOfMemory;
     return out.toOwnedSlice();
 }
 
@@ -263,11 +267,13 @@ pub const Said = struct {
     source: []const u8,
 };
 
+/// What the release notes say replaced a name std said nothing of.
 pub const overlay: []const Said = @import("history_overlay.zon");
 
 /// What the overlay says to write in place of `path`, gone with nothing
 /// of its own to say so: `use` and the rest of the path after it, for a
 /// path under a namespace that moved, when the newest release has that.
+/// `rest` is a slice of `path`.
 pub fn instead(table: Table, path: []const u8) ?struct { use: []const u8, rest: []const u8 } {
     var under: ?struct { use: []const u8, rest: []const u8 } = null;
     var longest: usize = 0;
@@ -335,7 +341,8 @@ pub const Gone = struct {
     use: ?[]const u8 = null,
     /// What std said besides, when it named no replacement: "use @Int".
     reason: ?[]const u8 = null,
-    /// `use` and what follows it, for a path under a namespace that moved.
+    /// What follows `use`, for a path under a namespace that moved: a
+    /// slice of the path `goneBy` was given.
     use_rest: []const u8 = "",
 };
 

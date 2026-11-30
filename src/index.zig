@@ -27,8 +27,11 @@ const Io = std.Io;
 
 const mend = @import("mend.zig");
 
+/// A file of the index, by the order it was read in.
 pub const FileId = enum(u32) { _ };
+/// A container of the index: a file's root, or one written in it.
 pub const ContainerId = enum(u32) { _ };
+/// A declaration of the index: a member of one of its containers.
 pub const DeclId = enum(u32) { _ };
 
 /// `Ast` offsets are 32-bit.
@@ -45,9 +48,11 @@ pub const Source = union(enum) {
     /// For tests: the files, by path.
     memory: []const MemoryFile,
 
+    /// A file of a memory source: its path and its text.
     pub const MemoryFile = struct { path: []const u8, text: [:0]const u8 };
 };
 
+/// What a declaration declares.
 pub const Kind = enum {
     constant,
     variable,
@@ -56,6 +61,7 @@ pub const Kind = enum {
     field,
 };
 
+/// A declaration, as its container lists it.
 pub const Decl = struct {
     /// Without `@"..."` around it.
     name: []const u8,
@@ -70,6 +76,7 @@ pub const Decl = struct {
     first_token: Ast.TokenIndex,
 };
 
+/// A struct, union, enum or opaque, or a file's root, and its members.
 pub const Container = struct {
     file: FileId,
     /// `.root` for a file.
@@ -82,6 +89,7 @@ pub const Container = struct {
     order: []const DeclId,
 };
 
+/// A file read into the index, and its tree.
 pub const File = struct {
     /// As asked for: relative to the source's directory.
     path: []const u8,
@@ -97,6 +105,7 @@ pub const File = struct {
 
 const NodeKey = struct { file: FileId, node: Node.Index };
 
+/// Every declaration the roots reach, read as asked about. Not threadsafe.
 pub const Index = struct {
     /// Everything the index holds, until `deinit`.
     arena_state: std.heap.ArenaAllocator,
@@ -136,12 +145,15 @@ pub const Index = struct {
     mended: usize = 0,
     unreadable: std.ArrayList([]const u8) = .empty,
 
+    /// What reading into the index can fail with.
     pub const Error = Allocator.Error || Io.Cancelable;
 
+    /// An index over `source`, with nothing read yet.
     pub fn init(gpa: Allocator, source: Source) Index {
         return .{ .arena_state = .init(gpa), .source = source };
     }
 
+    /// Frees every file read and all that was learned of them.
     pub fn deinit(index: *Index) void {
         const gpa = index.arena_state.child_allocator;
         for (index.files.items) |f| {
@@ -176,14 +188,10 @@ pub const Index = struct {
         return root;
     }
 
-    /// What `@import(name)` in the file of `scope` gives: a module, or a
-    /// file beside it.
-    pub fn importedFrom(index: *Index, scope: ContainerId, name: []const u8) Error!?ContainerId {
-        return index.imported(scope, name);
-    }
-
     /// Ends `open`: nothing of the file whose root is `root` may be asked
-    /// about after.
+    /// about after. Its file, containers and declarations stay for the run,
+    /// but their names are the tree's and are not to be read: the caller
+    /// frees the tree.
     pub fn close(index: *Index, root: ContainerId) void {
         const f = index.files.items[@backingInt(index.container(root).file)];
         std.debug.assert(f.borrowed);
@@ -213,7 +221,10 @@ pub const Index = struct {
     pub fn addModule(index: *Index, name: []const u8, path: []const u8) Error!?ContainerId {
         const id = try index.file(path) orelse return null;
         const root = index.files.items[@backingInt(id)].root;
-        try index.modules.put(index.arena_state.allocator(), name, root);
+        // Kept, as `@import` will ask by it whatever the caller does with
+        // its own.
+        const arena = index.arena_state.allocator();
+        try index.modules.put(arena, try arena.dupe(u8, name), root);
         return root;
     }
 
@@ -232,18 +243,22 @@ pub const Index = struct {
         return index.given.contains(index.fileOf(id).path);
     }
 
+    /// The module `@import(name)` gives in any file of the index.
     pub fn module(index: *const Index, name: []const u8) ?ContainerId {
         return index.modules.get(name);
     }
 
+    /// The declaration `id` is.
     pub fn decl(index: *const Index, id: DeclId) *const Decl {
         return index.decls.items[@backingInt(id)];
     }
 
+    /// The container `id` is.
     pub fn container(index: *const Index, id: ContainerId) *const Container {
         return index.containers.items[@backingInt(id)];
     }
 
+    /// The file `id` is declared in.
     pub fn fileOf(index: *const Index, id: DeclId) *const File {
         return index.files.items[@backingInt(index.container(index.decl(id).container).file)];
     }
@@ -379,6 +394,7 @@ pub const Index = struct {
         return .{ .function = target };
     }
 
+    /// What a function that only passes its parameters on passes them to.
     pub const Forward = union(enum) {
         /// `return other(a, b);`
         function: DeclId,
@@ -500,8 +516,9 @@ pub const Index = struct {
         }
     }
 
-    /// What `@import(name)` in the file of `scope` gives.
-    fn imported(index: *Index, scope: ContainerId, name: []const u8) Error!?ContainerId {
+    /// What `@import(name)` in the file of `scope` gives: a module, or a
+    /// file beside it.
+    pub fn imported(index: *Index, scope: ContainerId, name: []const u8) Error!?ContainerId {
         if (index.modules.get(name)) |root| return root;
         if (!std.mem.endsWith(u8, name, ".zig")) return null;
         const in = index.files.items[@backingInt(index.container(scope).file)];

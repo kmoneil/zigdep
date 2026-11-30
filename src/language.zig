@@ -19,7 +19,7 @@ const World = @import("world.zig").World;
 
 /// Something gone from the language: in which release, what to write
 /// instead, and the release note that says so.
-pub const Gone = struct {
+const Gone = struct {
     release: []const u8,
     use: []const u8,
     url: []const u8,
@@ -27,7 +27,7 @@ pub const Gone = struct {
 
 const notes = "https://ziglang.org/download/";
 
-pub const builtins = [_]struct { name: []const u8, gone: Gone }{
+const builtins = [_]struct { name: []const u8, gone: Gone }{
     .{ .name = "@fence", .gone = .{ .release = "0.14.0", .use = "an atomic operation with a stronger ordering", .url = notes ++ "0.14.0/release-notes.html#Removal-of-fence" } },
     .{ .name = "@setAlignStack", .gone = .{ .release = "0.14.0", .use = "the stack alignment of the function's calling convention", .url = notes ++ "0.14.0/release-notes.html#Calling-Convention-Enhancements-and-setAlignStack-Replaced" } },
     .{ .name = "@setCold", .gone = .{ .release = "0.14.0", .use = "@branchHint(.cold)", .url = notes ++ "0.14.0/release-notes.html#New-branchHint-Builtin-Replacing-setCold" } },
@@ -48,6 +48,7 @@ pub const Syntax = enum {
     errdefer_capture,
     void_init,
 
+    /// When it went, what to use, and where the release notes say so.
     pub fn gone(syntax: Syntax) Gone {
         return switch (syntax) {
             .array_multiplication => .{ .release = "0.17.0", .use = "@splat", .url = notes ++ "0.17.0/release-notes.html#Array-Multiplication-Syntax-Removed" },

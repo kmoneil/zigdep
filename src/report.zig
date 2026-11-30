@@ -37,6 +37,7 @@ pub const Confidence = enum {
     inferred,
 };
 
+/// One report: of a rule, or of an allow comment that suppresses nothing.
 pub const Finding = struct {
     /// The byte in the source the report points at.
     offset: usize,
@@ -90,6 +91,7 @@ pub const Finding = struct {
         /// it against a release that has it.
         not_read,
 
+        /// Why, as `--fix`'s line on stderr says it.
         pub fn text(left: Left) []const u8 {
             return switch (left) {
                 .inferred => "reached through a value",
@@ -137,6 +139,7 @@ pub const Locator = struct {
     offset: usize = 0,
     line: usize = 0,
 
+    /// Where byte `offset` is, from the last offset asked or from the start.
     pub fn at(l: *Locator, offset: usize) Ast.Location {
         // Asked out of order: from the start again.
         if (offset < l.offset) l.* = .{ .source = l.source };
@@ -284,14 +287,17 @@ pub const Out = struct {
     /// or that of the std read, when known.
     zig: ?[]const u8 = null,
 
+    /// Reports written to `w` in `format`.
     pub fn init(w: *Writer, format: Format) Out {
         return .{ .w = w, .format = format };
     }
 
+    /// Before the first report: JSON's opening bracket.
     pub fn begin(out: *Out) Writer.Error!void {
         if (out.format == .json) try out.w.writeByte('[');
     }
 
+    /// After the last report: JSON's closing bracket.
     pub fn end(out: *Out) Writer.Error!void {
         if (out.format == .json) try out.w.writeAll(if (out.count > 0) "\n]\n" else "]\n");
     }

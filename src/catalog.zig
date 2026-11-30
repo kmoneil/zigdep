@@ -17,9 +17,12 @@ const DeclId = index_zig.DeclId;
 const markers = @import("markers.zig");
 const Marker = markers.Marker;
 
+/// A module the catalog walks from, by the name `@import` takes.
 pub const Root = struct { name: []const u8, container: ContainerId };
 
-/// What the marker on `id` says, if it has one. Allocated with `arena`.
+/// What the marker on `id` says, if it has one. Allocated with `arena`,
+/// but for a tombstone's reason, which is a slice of the index's source
+/// and lives as long as it.
 pub fn markerOf(arena: Allocator, index: *const Index, id: DeclId) Allocator.Error!?Marker {
     if (index.tombstone(id)) |message| {
         if (markers.readTombstone(message)) |marker| return marker;
@@ -39,6 +42,7 @@ fn marked(arena: Allocator, index: *const Index, id: DeclId) Allocator.Error!boo
     return marker.class == .deprecated or marker.class == .tombstone;
 }
 
+/// Every container's path from the roots: the shortest pub one.
 pub const Reach = struct {
     paths: std.AutoHashMapUnmanaged(ContainerId, []const u8) = .empty,
     /// The containers, in the order reached: nearest the roots first.
@@ -116,6 +120,7 @@ pub const Resolved = enum {
     none,
 };
 
+/// What to write in place of a deprecated name.
 pub const Replacement = struct {
     text: []const u8,
     resolved: Resolved,
@@ -230,7 +235,7 @@ fn forwarded(arena: Allocator, index: *Index, id: DeclId) Index.Error!?Index.For
 /// is itself marked, or that its file keeps to itself. Null if `id` is no
 /// alias, or what it names in the end is marked too, as
 /// `bit_set.DynamicBitSet` names `DynamicManaged`.
-pub fn renamedTo(arena: Allocator, index: *Index, id: DeclId) Index.Error!?DeclId {
+fn renamedTo(arena: Allocator, index: *Index, id: DeclId) Index.Error!?DeclId {
     var at = try index.aliasOf(id) orelse return null;
     for (0..8) |_| {
         if (index.decl(at).is_pub and !try marked(arena, index, at)) return at;
@@ -273,6 +278,7 @@ pub fn isPath(text: []const u8) bool {
     return true;
 }
 
+/// A declaration the catalog lists: its path, marker and replacement.
 pub const Entry = struct {
     path: []const u8,
     marker: Marker,

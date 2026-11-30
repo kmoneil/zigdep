@@ -35,6 +35,7 @@ pub const Lines = union(enum) {
     all,
     some: Some,
 
+    /// The lines a change touched, in a file it did not add whole.
     pub const Some = struct {
         /// The lines added or changed, in order.
         changed: []const Range = &.{},

@@ -99,8 +99,9 @@ test "every case under test/cases" {
     var group: Io.Group = .init;
     for (compiles) |*compile| group.async(io, Compile.run, .{ compile, io });
     try group.await(io);
+    // Every one's, whichever returns first.
+    defer for (compiles) |compile| if (compile.stderr) |stderr| std.testing.allocator.free(stderr);
     for (compiles) |compile| {
-        defer if (compile.stderr) |stderr| std.testing.allocator.free(stderr);
         if (compile.failure) |err| return err;
         const judged = compile.judged orelse continue;
         const problem = try compilerDisagrees(arena, judged.kind, judged.expected, compile.path, compile.compiled, compile.stderr orelse "") orelse continue;

@@ -21,6 +21,7 @@ const index_zig = @import("index.zig");
 const DeclId = index_zig.DeclId;
 const World = @import("world.zig").World;
 
+/// A way of using a type std deprecates, as the overlay says.
 pub const Usage = struct {
     zig: []const u8,
     path: []const u8,
@@ -29,6 +30,7 @@ pub const Usage = struct {
     source: []const u8,
 };
 
+/// A hint for a deprecation std names no replacement for.
 pub const Hint = struct {
     zig: []const u8,
     path: []const u8,
@@ -39,8 +41,10 @@ pub const Hint = struct {
     source: []const u8,
 };
 
+/// What `overlay.zon` holds.
 pub const Overlay = struct { usage: []const Usage, hints: []const Hint };
 
+/// The overlay zigdep is built with.
 pub const data: Overlay = @import("overlay.zon");
 
 /// Whether an entry for Zig `zig` is for the std of `version`: one of the
@@ -84,7 +88,7 @@ pub fn resolve(world: *World, path: []const u8) !?DeclId {
 /// sentences: an entry for that Zig whose path does not resolve, a usage
 /// entry std no longer marks so, a hint for what std now names a
 /// replacement for. Allocated with the world's arena.
-pub fn problems(world: *World, overlay: Overlay) ![]const []const u8 {
+fn problems(world: *World, overlay: Overlay) ![]const []const u8 {
     const arena = world.arena;
     var out: std.ArrayList([]const u8) = .empty;
     for (overlay.usage) |entry| {

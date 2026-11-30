@@ -18,6 +18,7 @@ const DeclId = index_zig.DeclId;
 const markers = @import("markers.zig");
 const zig_env = @import("zig_env.zig");
 
+/// What a run knows of the Zig the code is judged by. Not threadsafe.
 pub const World = struct {
     /// What is learned is kept here, for the run.
     arena: Allocator,
@@ -66,6 +67,7 @@ pub const World = struct {
     /// newest for a std newer than all it has.
     pub const Past = struct { table: history_zig.Table, release: u8 };
 
+    /// What the history has of a declaration in the release judged against.
     pub const AtTarget = struct {
         path: []const u8,
         /// The span that has the target release; null when it is not there.
@@ -165,6 +167,7 @@ pub const World = struct {
     /// The zig that writes the `builtin` module, and what running it takes.
     pub const BuiltinFrom = struct { gpa: Allocator, io: Io, zig_exe: []const u8 };
 
+    /// That a declaration is deprecated, and what to write in its place.
     pub const Deprecation = struct {
         marker: markers.Marker,
         /// What to write in its place, as a user would write it.
