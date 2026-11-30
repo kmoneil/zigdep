@@ -159,7 +159,12 @@ const ReadError = Allocator.Error || Reader.Error || error{NotAHistory};
 
 fn decodeFrom(arena: Allocator, r: *Reader) ReadError!Table {
     if (!std.mem.eql(u8, try r.take(magic.len), magic)) return error.NotAHistory;
+    // Each check below is one the readers index on: a release, a span
+    // of an entry, a release of a span. The embedded table is ours, so a
+    // failure here is a generator bug, said at once rather than read out
+    // of bounds later.
     const releases = try arena.alloc([]const u8, try r.takeByte());
+    if (releases.len == 0) return error.NotAHistory;
     for (releases) |*version| version.* = try take8(r);
     const entries = try arena.alloc(Entry, try r.takeInt(u32, .little));
     var before: []const u8 = "";
@@ -167,13 +172,23 @@ fn decodeFrom(arena: Allocator, r: *Reader) ReadError!Table {
         const shared = try r.takeInt(u16, .little);
         if (shared > before.len) return error.NotAHistory;
         const path = try std.mem.concat(arena, u8, &.{ before[0..shared], try take16(r) });
+        // Sorted, as `find` searches them.
+        if (std.mem.order(u8, before, path) != .lt) return error.NotAHistory;
         before = path;
         const spans = try arena.alloc(Span, try r.takeByte());
-        for (spans) |*span| span.* = try decodeSpan(r, releases.len);
+        if (spans.len == 0) return error.NotAHistory;
+        for (spans, 0..) |*span, i| {
+            span.* = try decodeSpan(r, releases.len);
+            // In order, none touching another.
+            if (i > 0 and span.first <= @as(usize, spans[i - 1].last) + 1) return error.NotAHistory;
+        }
         entry.* = .{ .path = path, .spans = spans };
     }
     const reexports = try arena.alloc(Reexport, try r.takeInt(u32, .little));
-    for (reexports) |*re| re.* = .{ .release = try r.takeByte(), .container = try take16(r) };
+    for (reexports) |*re| {
+        re.* = .{ .release = try r.takeByte(), .container = try take16(r) };
+        if (re.release >= releases.len) return error.NotAHistory;
+    }
     if (r.bufferedLen() != 0) return error.NotAHistory;
     return .{ .releases = releases, .entries = entries, .reexports = reexports };
 }
@@ -187,6 +202,7 @@ fn decodeSpan(r: *Reader, releases: usize) ReadError!Span {
     if (ended != none) span.ended = ended;
     const compile_error = try r.takeByte();
     if (compile_error != none) span.compile_error = compile_error;
+    if (!releasesFit(span)) return error.NotAHistory;
     const class = try r.takeByte();
     if (class != none) span.class = std.enums.fromInt(Class, class) orelse return error.NotAHistory;
     span.replacement = nonEmpty(try take16(r));
@@ -199,6 +215,18 @@ fn decodeSpan(r: *Reader, releases: usize) ReadError!Span {
     };
     span.removal = .{ .when = when, .version = try take8(r) };
     return span;
+}
+
+/// Whether each release `span` names is one of its own, and a
+/// deprecation ends after it began.
+fn releasesFit(span: Span) bool {
+    for ([_]?u8{ span.since, span.ended, span.compile_error }) |release| {
+        const at = release orelse continue;
+        if (at < span.first or at > span.last) return false;
+    }
+    const ended = span.ended orelse return true;
+    const since = span.since orelse return false;
+    return ended > since;
 }
 
 fn nonEmpty(text: []const u8) ?[]const u8 {
@@ -503,6 +531,48 @@ test "decode: what is not a table is said to be not one" {
     try encode(&plain.writer, sample());
     try plain.writer.writeByte(0);
     try std.testing.expectError(error.NotAHistory, decode(arena, plain.written()));
+}
+
+test "decode: a table whose readers would index past it is not one" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const three: []const []const u8 = &.{ "0.11.0", "0.12.0", "0.13.0" };
+    const S = struct {
+        const fine = [_]Span{.{ .first = 0, .last = 2 }};
+        const far_since = [_]Span{.{ .first = 0, .last = 2, .since = 9 }};
+        const before_first = [_]Span{.{ .first = 1, .last = 2, .compile_error = 0 }};
+        const ended_first = [_]Span{.{ .first = 0, .last = 2, .since = 1, .ended = 1 }};
+        const ended_alone = [_]Span{.{ .first = 0, .last = 2, .ended = 1 }};
+        const touching = [_]Span{ .{ .first = 0, .last = 0 }, .{ .first = 1, .last = 2 } };
+        const none = [_]Span{};
+    };
+    const bad = [_]Table{
+        // A release past the table's (describe indexed releases[9]).
+        .{ .releases = three, .entries = &.{.{ .path = "std.a", .spans = &S.far_since }} },
+        .{ .releases = three, .entries = &.{.{ .path = "std.a", .spans = &S.before_first }} },
+        .{ .releases = three, .entries = &.{.{ .path = "std.a", .spans = &S.ended_first }} },
+        .{ .releases = three, .entries = &.{.{ .path = "std.a", .spans = &S.ended_alone }} },
+        // No span (inNewest took spans[len - 1]), and spans that touch.
+        .{ .releases = three, .entries = &.{.{ .path = "std.a", .spans = &S.none }} },
+        .{ .releases = three, .entries = &.{.{ .path = "std.a", .spans = &S.touching }} },
+        // No release (releaseOf took releases.len - 1).
+        .{ .releases = &.{}, .entries = &.{} },
+        // Out of order, which find's search cannot find.
+        .{ .releases = three, .entries = &.{ .{ .path = "std.b", .spans = &S.fine }, .{ .path = "std.a", .spans = &S.fine } } },
+        // A re-export of a release there is not.
+        .{ .releases = three, .entries = &.{}, .reexports = &.{.{ .release = 3, .container = "std.os" }} },
+    };
+    for (bad) |table| {
+        var plain: Writer.Allocating = .init(std.testing.allocator);
+        defer plain.deinit();
+        try encode(&plain.writer, table);
+        try std.testing.expectError(error.NotAHistory, decode(arena, plain.written()));
+    }
+    var plain: Writer.Allocating = .init(std.testing.allocator);
+    defer plain.deinit();
+    try encode(&plain.writer, .{ .releases = three, .entries = &.{.{ .path = "std.a", .spans = &S.fine }} });
+    _ = try decode(arena, plain.written());
 }
 
 /// What the embedded table may take of the binary: it is most of what the
