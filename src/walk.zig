@@ -8,7 +8,9 @@ const Allocator = std.mem.Allocator;
 /// it is a file, whatever its extension, or every `.zig` file under it if it
 /// is a directory, as `arg` joined with the path inside it. Hidden files
 /// under it are not listed, and directories that are hidden or hold build
-/// output or fetched packages are not walked into.
+/// output or fetched packages are not walked into. A symlink under it, to a
+/// file or a directory, is not followed, as zigvet and gnarl follow none;
+/// one named as `arg` is.
 ///
 /// Each path is cleaned the way `std.Io.Dir.path.resolveAlloc` does it, on the
 /// text alone: `.`, `..` and repeated separators collapse, and on Windows
@@ -46,6 +48,7 @@ pub fn collect(
             const path = try std.Io.Dir.path.resolveAlloc(arena, &.{ arg, entry.path });
             if (!excluded(path, excludes)) try files.append(arena, path);
         },
+        // A symlink among them, not followed: see above.
         else => {},
     };
 }
@@ -146,6 +149,30 @@ fn expectPaths(arena: Allocator, expected: []const []const u8, actual: []const [
     for (expected, actual) |want, got| {
         try std.testing.expectEqualStrings(try std.Io.Dir.path.resolveAlloc(arena, &.{want}), got);
     }
+}
+
+test "collect: a symlink under a directory is not followed; one named outright is" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    try tmp.dir.createDirPath(io, "real/sub");
+    try tmp.dir.createDirPath(io, "proj");
+    try tmp.dir.writeFile(io, .{ .sub_path = "real/a.zig", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "real/sub/b.zig", .data = "" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/c.zig", .data = "" });
+    try tmp.dir.symLink(io, "../real/a.zig", "proj/link.zig", .{});
+    try tmp.dir.symLink(io, "../real/sub", "proj/linked", .{ .is_directory = true });
+
+    var files: std.ArrayList([]const u8) = .empty;
+    try collect(arena, io, tmp.dir, "proj", &.{}, &files);
+    try collect(arena, io, tmp.dir, "proj/link.zig", &.{}, &files);
+    sortUnique(&files);
+
+    try expectPaths(arena, &.{ "proj/c.zig", "proj/link.zig" }, files.items);
 }
 
 test "collect: a missing path is an error" {

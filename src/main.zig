@@ -32,7 +32,8 @@ const usage =
     \\
     \\Checks each file named, and every .zig file under each directory named,
     \\for uses of names the Zig in use has deprecated or removed.
-    \\Hidden files and directories, zig-out and zig-pkg are skipped.
+    \\Under a directory, hidden files and directories, symlinks, zig-out and
+    \\zig-pkg are skipped.
     \\
     \\zigdep list prints every name the Zig in use deprecates and what to
     \\write in its place, a line each, or only <name> and what is under it:
@@ -505,7 +506,7 @@ fn collect(arena: std.mem.Allocator, io: Io, cwd: Io.Dir, run: Run, files: *std.
         };
         // Checking nothing would read exactly like a clean run.
         if (files.items.len == before) {
-            std.debug.print("zigdep: {s}: no .zig file to check (hidden files and directories, zig-out, zig-pkg and excluded paths are skipped)\n", .{arg});
+            std.debug.print("zigdep: {s}: no .zig file to check (hidden files and directories, symlinks, zig-out, zig-pkg and excluded paths are skipped)\n", .{arg});
             unreadable = true;
         }
     }
@@ -1097,9 +1098,9 @@ test "a named path that yields no file to check is an error, not a clean run" {
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, ran.term);
     try std.testing.expectEqualStrings("", ran.stdout);
     try std.testing.expectEqualStrings(
-        \\zigdep: empty: no .zig file to check (hidden files and directories, zig-out, zig-pkg and excluded paths are skipped)
-        \\zigdep: only-hidden: no .zig file to check (hidden files and directories, zig-out, zig-pkg and excluded paths are skipped)
-        \\zigdep: gen: no .zig file to check (hidden files and directories, zig-out, zig-pkg and excluded paths are skipped)
+        \\zigdep: empty: no .zig file to check (hidden files and directories, symlinks, zig-out, zig-pkg and excluded paths are skipped)
+        \\zigdep: only-hidden: no .zig file to check (hidden files and directories, symlinks, zig-out, zig-pkg and excluded paths are skipped)
+        \\zigdep: gen: no .zig file to check (hidden files and directories, symlinks, zig-out, zig-pkg and excluded paths are skipped)
         \\zigdep: nowhere: FileNotFound
         \\
     , ran.stderr);
