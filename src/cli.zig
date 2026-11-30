@@ -8,6 +8,7 @@ const check = @import("check.zig");
 const query = @import("query.zig");
 const report = @import("report.zig");
 const skill = @import("skill.zig");
+const slash = @import("slash.zig");
 
 pub const usage =
     \\Usage: zigdep [--exclude <path>]... [--format <format>] [--summary]
@@ -326,7 +327,7 @@ fn setAsk(arena: std.mem.Allocator, ask: *Ask, which: Asked, option: Valued, val
 /// for. Returns why the value will not do, or null.
 fn set(arena: std.mem.Allocator, run: *Run, excludes: *std.ArrayList([]const u8), option: Valued, value: []const u8) std.mem.Allocator.Error!?[]const u8 {
     switch (option) {
-        .exclude => try excludes.append(arena, try Io.Dir.path.resolveAlloc(arena, &.{value})),
+        .exclude => try excludes.append(arena, try slash.resolve(arena, &.{value})),
         .zig_exe => run.zig_exe = value,
         .zig_lib_dir => run.zig_lib_dir = value,
         .format => run.format = std.meta.stringToEnum(report.Format, value) orelse
@@ -412,7 +413,7 @@ test "parseArgs: paths and excludes, in any order" {
     try std.testing.expectEqualStrings("build.zig", run.paths[1]);
     try std.testing.expectEqual(2, run.excludes.len);
     try std.testing.expectEqualStrings("_tmp", run.excludes[0]);
-    try std.testing.expectEqualStrings(try Io.Dir.path.resolveAlloc(arena, &.{"src/vendor"}), run.excludes[1]);
+    try std.testing.expectEqualStrings("src/vendor", run.excludes[1]);
     try std.testing.expectEqual(null, run.zig_exe);
     try std.testing.expectEqual(null, run.zig_lib_dir);
 

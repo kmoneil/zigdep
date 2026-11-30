@@ -5,9 +5,11 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
+const slash = @import("slash.zig");
+
 /// The standard library to read, and how it was found.
 pub const Found = struct {
-    /// The directory `std.zig` is in.
+    /// The directory `std.zig` is in, with `/` (slash.zig).
     std_dir: []const u8,
     /// The Zig it belongs to, as `zig env` gives it. Null for a directory
     /// that was given: nothing in it says.
@@ -80,7 +82,7 @@ pub fn builtinSource(gpa: Allocator, arena: Allocator, io: Io, zig_exe: []const 
 }
 
 fn given(arena: Allocator, lib_dir: []const u8, how: Found.How) Allocator.Error!Found {
-    return .{ .std_dir = try Io.Dir.path.join(arena, &.{ lib_dir, "std" }), .version = null, .how = how };
+    return .{ .std_dir = try slash.join(arena, &.{ lib_dir, "std" }), .version = null, .how = how };
 }
 
 /// What `zig env` printed, read for the two fields wanted.
@@ -100,7 +102,7 @@ fn parseEnv(gpa: Allocator, arena: Allocator, printed: []const u8) Error!Found {
         error.OutOfMemory => |e| return e,
         error.ParseZon => return error.ZigEnvUnreadable,
     };
-    return .{ .std_dir = try arena.dupe(u8, env.std_dir), .version = try arena.dupe(u8, env.version), .how = .zig };
+    return .{ .std_dir = try slash.dupe(arena, env.std_dir), .version = try arena.dupe(u8, env.version), .how = .zig };
 }
 
 test "parseEnv: std_dir and version, among fields it does not know" {
@@ -137,15 +139,13 @@ test "find: a directory given wins, the flag over the environment" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const sep = Io.Dir.path.sep_str;
-
     const by_flag = try find(std.testing.allocator, arena, std.testing.io, .{ .lib_dir = "a", .environment_lib_dir = "b", .zig_exe = "no-such-zig" });
-    try std.testing.expectEqualStrings("a" ++ sep ++ "std", by_flag.std_dir);
+    try std.testing.expectEqualStrings("a/std", by_flag.std_dir);
     try std.testing.expectEqual(.flag, by_flag.how);
     try std.testing.expectEqual(null, by_flag.version);
 
     const by_environment = try find(std.testing.allocator, arena, std.testing.io, .{ .environment_lib_dir = "b", .zig_exe = "no-such-zig" });
-    try std.testing.expectEqualStrings("b" ++ sep ++ "std", by_environment.std_dir);
+    try std.testing.expectEqualStrings("b/std", by_environment.std_dir);
     try std.testing.expectEqual(.environment, by_environment.how);
 
     // Set and empty is unset.

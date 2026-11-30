@@ -53,9 +53,10 @@ which annotates the line in a pull request's diff:
 is nothing to report. Every object has every field; one that does not apply
 is `null`.
 
-- `path`: the file, as zigdep was given it or found it. A path that is
-  not UTF-8, as a file name on Linux can be, is still a string, each byte
-  of it that is not part of a UTF-8 sequence written as U+FFFD.
+- `path`: the file, as zigdep was given it or found it, with `/` between
+  its parts on every system, Windows too. A path that is not UTF-8, as a
+  file name on Linux can be, is still a string, each byte of it that is
+  not part of a UTF-8 sequence written as U+FFFD.
 - `line`, `column`: from 1; a column is a byte.
 - `rule`: `deprecated`, `removed`, `allow` or `error`.
 - `item`: the name used, written out from its module: `std.mem.indexOf`,

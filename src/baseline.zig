@@ -19,6 +19,7 @@ const Io = std.Io;
 const Writer = std.Io.Writer;
 
 const Finding = @import("report.zig").Finding;
+const slash = @import("slash.zig");
 const walk = @import("walk.zig");
 const write = @import("write.zig");
 
@@ -53,9 +54,12 @@ pub const Baseline = struct {
             const line = std.mem.trimEnd(u8, raw, "\r");
             if (line.len == 0 or line[0] == '#') continue;
             const entry = try parseLine(line);
+            // One written on Windows before paths had `/` there (t39)
+            // holds `src\a.zig`: on Windows that is `src/a.zig`.
+            const path = if (slash.windows) try slash.dupe(arena, entry.path) else entry.path;
             // Each file and name once: of two counts, neither is the one.
-            if (baseline.held(entry.path, entry.item) != 0) return error.BadBaseline;
-            try baseline.set(arena, entry.path, entry.item, entry.count);
+            if (baseline.held(path, entry.item) != 0) return error.BadBaseline;
+            try baseline.set(arena, path, entry.item, entry.count);
         }
         return baseline;
     }
@@ -494,6 +498,16 @@ test "parse and write: the same bytes back, in order whatever order they were in
     var second: Writer.Allocating = .init(arena);
     try again.write(arena, &second.writer);
     try std.testing.expectEqualStrings(out.written(), second.written());
+}
+
+test "parse: a path written with \\ is held with / on Windows, and is a name of its own elsewhere" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bad: usize = 0;
+    const baseline = try Baseline.parse(arena, "src\\lib\\a.zig\tstd.mem.indexOf\t2\n", &bad);
+    try std.testing.expectEqual(@as(usize, if (slash.windows) 2 else 0), baseline.held("src/lib/a.zig", "std.mem.indexOf"));
+    try std.testing.expectEqual(@as(usize, if (slash.windows) 0 else 2), baseline.held("src\\lib\\a.zig", "std.mem.indexOf"));
 }
 
 test "parse: a line that is not a baseline's is named" {

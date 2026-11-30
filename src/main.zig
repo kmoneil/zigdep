@@ -17,6 +17,7 @@ const Index = @import("index.zig").Index;
 const query = @import("query.zig");
 const report = @import("report.zig");
 const skill = @import("skill.zig");
+const slash = @import("slash.zig");
 const walk = @import("walk.zig");
 const World = @import("world.zig").World;
 const write = @import("write.zig");
@@ -333,7 +334,7 @@ fn collect(arena: std.mem.Allocator, io: Io, cwd: Io.Dir, run: cli.Run, files: *
 /// held once in a baseline. `here` is the current directory's path,
 /// asked the first time it is needed.
 fn nameFor(arena: std.mem.Allocator, io: Io, here: *?[]const u8, given: []const u8) std.mem.Allocator.Error![]const u8 {
-    if (!walk.leaves(try Io.Dir.path.resolveAlloc(arena, &.{given}))) return given;
+    if (!walk.leaves(try slash.resolve(arena, &.{given}))) return given;
     if (here.* == null) here.* = std.process.currentPathAlloc(io, arena) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         else => return given,
@@ -657,13 +658,13 @@ test "no standard library to read is exit 2, and says the ways to name one" {
     const empty = try runAsGiven(gpa, io, tmp.dir, &.{ "a.zig", "--zig-lib-dir", "lib" });
     defer empty.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, empty.term);
-    try std.testing.expectEqualStrings("zigdep: lib" ++ Io.Dir.path.sep_str ++ "std: no std.zig there that parses, so it is not a standard library this zigdep can read\n", empty.stderr);
+    try std.testing.expectEqualStrings("zigdep: lib/std: no std.zig there that parses, so it is not a standard library this zigdep can read\n", empty.stderr);
 
     // One that is not there at all.
     const missing = try runAsGiven(gpa, io, tmp.dir, &.{ "a.zig", "--zig-lib-dir", "nowhere" });
     defer missing.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, missing.term);
-    try std.testing.expectEqualStrings("zigdep: nowhere" ++ Io.Dir.path.sep_str ++ "std: FileNotFound\n", missing.stderr);
+    try std.testing.expectEqualStrings("zigdep: nowhere/std: FileNotFound\n", missing.stderr);
 }
 
 test "--summary says on stderr what was checked, against which Zig, and what was reported, in every format" {
@@ -736,11 +737,7 @@ test "--summary says when a file of the std read did not parse" {
     const ran = try runAsGiven(gpa, io, tmp.dir, &.{ "--summary", "--zig-lib-dir", "lib", "a.zig" });
     defer ran.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, ran.term);
-    const lib_std = try Io.Dir.path.join(gpa, &.{ "lib", "std" });
-    defer gpa.free(lib_std);
-    const said = try gpa.print("zigdep: checked 1 file against the std in {s}, no findings; 1 file of the std read did not parse, so the names in it are not checked\n", .{lib_std});
-    defer gpa.free(said);
-    try std.testing.expectEqualStrings(said, ran.stderr);
+    try std.testing.expectEqualStrings("zigdep: checked 1 file against the std in lib/std, no findings; 1 file of the std read did not parse, so the names in it are not checked\n", ran.stderr);
 }
 
 test "--fix rewrites the renames and reports what is left; --dry-run shows the diff and writes nothing" {
@@ -1259,8 +1256,9 @@ test "--diff: the edges of what git can show, each read for the lines it changed
     const files = [_]struct { path: []const u8, before: []const u8, after: []const u8 }{
         // git takes it for binary: `-diff` in .gitattributes.
         .{ .path = "bin.zig", .before = std_line, .after = std_line ++ "pub const a = std.mem.indexOf;\n" },
-        // git takes it for binary: a NUL byte. It no longer parses.
-        .{ .path = "nul.zig", .before = "pub fn f() void {}\n", .after = "pub fn f() void {}\nconst s = \"\x00\";\n" },
+        // git takes it for binary: a NUL byte. It no longer parses. (Not
+        // nul.zig: Windows takes NUL, whatever its extension, for a device.)
+        .{ .path = "nulbyte.zig", .before = "pub fn f() void {}\n", .after = "pub fn f() void {}\nconst s = \"\x00\";\n" },
         // A deleted line that says `zigdep:` but is no allow comment.
         .{ .path = "label.zig", .before = std_line ++ "const label = \"zigdep: allow deprecated why\";\nconst a = std.mem.indexOf;\n", .after = std_line ++ "const a = std.mem.indexOf;\n" },
         .{ .path = "a b.zig", .before = std_line, .after = std_line ++ "pub const b = std.mem.lastIndexOf;\n" },
@@ -1289,7 +1287,7 @@ test "--diff: the edges of what git can show, each read for the lines it changed
         \\bin.zig:2:23: deprecated: std.mem.indexOf, use std.mem.find
         \\new.zig:3:25: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
         \\notes.txt:2:23: deprecated: std.mem.indexOf, use std.mem.find
-        \\nul.zig:2:11: error: expected expression, found 'invalid token'
+        \\nulbyte.zig:2:11: error: expected expression, found 'invalid token'
         \\sub/c.zig:2:23: deprecated: std.mem.indexOfAny, use std.mem.findAny
         \\
     , top.stdout);
@@ -1507,7 +1505,7 @@ test "zigdep skill prints the guide, a topic, or the whole" {
 
     const installed = try runAsGiven(gpa, io, tmp.dir, &.{ "skill", "--install", "skills" });
     defer installed.deinit(gpa);
-    try std.testing.expectEqualStrings("wrote skills" ++ Io.Dir.path.sep_str ++ "zigdep" ++ Io.Dir.path.sep_str ++ "SKILL.md\n", installed.stdout);
+    try std.testing.expectEqualStrings("wrote skills/zigdep/SKILL.md\n", installed.stdout);
     const stub = try tmp.dir.readFileAlloc(io, "skills/zigdep/SKILL.md", gpa, .limited(1 << 16));
     defer gpa.free(stub);
     try std.testing.expectEqualStrings(skill.stub, stub);
@@ -1623,6 +1621,7 @@ test {
     _ = @import("query.zig");
     _ = @import("report.zig");
     _ = @import("skill.zig");
+    _ = @import("slash.zig");
     _ = @import("versions.zig");
     _ = @import("walk.zig");
     _ = @import("world.zig");
