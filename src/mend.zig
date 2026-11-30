@@ -84,20 +84,40 @@ pub fn mend(arena: Allocator, source: [:0]const u8, mode: Mode) Allocator.Error!
 /// last token the edit covers.
 fn editAt(arena: Allocator, text: []const u8, tokens: []const Token, i: *usize) Allocator.Error!?Edit {
     const token = tokens[i.*];
-    const before: Token.Tag = if (i.* > 0) tokens[i.* - 1].tag else .invalid;
-    const after: Token.Tag = if (i.* + 1 < tokens.len) tokens[i.* + 1].tag else .eof;
-    switch (token.tag) {
-        .asterisk => if (repeats(tokens, i.*)) return .{ .start = token.loc.start, .end = token.loc.end, .text = " " },
-        .identifier => if (before != .period) {
-            // `await(x)`, the `(` touching: a call of a function of that name.
-            const call = after == .l_paren and tokens[i.* + 1].loc.start == token.loc.end;
-            const instead = wordInstead(text[token.loc.start..token.loc.end], if (call) .invalid else after) orelse return null;
-            return .{ .start = token.loc.start, .end = token.loc.end, .text = instead };
-        },
-        .string_literal => if (before == .colon and (after == .comma or after == .r_paren) and inAsm(tokens, i.*)) return try clobbers(arena, text, tokens, i),
-        else => {},
-    }
-    return null;
+    return switch (token.tag) {
+        .asterisk => if (repeats(tokens, i.*)) .{ .start = token.loc.start, .end = token.loc.end, .text = " " } else null,
+        .identifier => wordAt(text, tokens, i.*),
+        .string_literal => if (isClobber(tokens, i.*)) try clobbers(arena, text, tokens, i) else null,
+        else => null,
+    };
+}
+
+/// The tag of the token `offset` from `tokens[i]`: `.invalid` before the
+/// first, `.eof` past the last.
+fn tagAt(tokens: []const Token, i: usize, offset: enum { before, after }) Token.Tag {
+    return switch (offset) {
+        .before => if (i > 0) tokens[i - 1].tag else .invalid,
+        .after => if (i + 1 < tokens.len) tokens[i + 1].tag else .eof,
+    };
+}
+
+/// The edit for the identifier `tokens[i]`, a word that is gone, if it is
+/// one and is not a field's name.
+fn wordAt(text: []const u8, tokens: []const Token, i: usize) ?Edit {
+    if (tagAt(tokens, i, .before) == .period) return null;
+    const token = tokens[i];
+    const after = tagAt(tokens, i, .after);
+    // `await(x)`, the `(` touching: a call of a function of that name.
+    const call = after == .l_paren and tokens[i + 1].loc.start == token.loc.end;
+    const instead = wordInstead(text[token.loc.start..token.loc.end], if (call) .invalid else after) orelse return null;
+    return .{ .start = token.loc.start, .end = token.loc.end, .text = instead };
+}
+
+/// Whether the string literal `tokens[i]` is a clobber of an `asm`:
+/// after a `:`, before a `,` or the `)` that ends it.
+fn isClobber(tokens: []const Token, i: usize) bool {
+    const after = tagAt(tokens, i, .after);
+    return tagAt(tokens, i, .before) == .colon and (after == .comma or after == .r_paren) and inAsm(tokens, i);
 }
 
 /// What to write in place of the word `name`, a name not after a `.`,
@@ -122,6 +142,17 @@ fn repeats(tokens: []const Token, i: usize) bool {
 /// nearest `(` not closed before it is the one after `asm` or `asm
 /// volatile`.
 fn inAsm(tokens: []const Token, i: usize) bool {
+    const at = openParen(tokens, i) orelse return false;
+    return switch (tagAt(tokens, at, .before)) {
+        .keyword_asm => true,
+        .keyword_volatile => tagAt(tokens, at - 1, .before) == .keyword_asm,
+        else => false,
+    };
+}
+
+/// The `(` that `tokens[i]` is inside, back past any pair closed before
+/// it. Null at top level.
+fn openParen(tokens: []const Token, i: usize) ?usize {
     var depth: usize = 0;
     var at = i;
     while (at > 0) {
@@ -129,18 +160,13 @@ fn inAsm(tokens: []const Token, i: usize) bool {
         switch (tokens[at].tag) {
             .r_paren => depth += 1,
             .l_paren => {
-                if (depth > 0) {
-                    depth -= 1;
-                    continue;
-                }
-                const before = if (at > 0) tokens[at - 1].tag else return false;
-                if (before == .keyword_asm) return true;
-                return before == .keyword_volatile and at > 1 and tokens[at - 2].tag == .keyword_asm;
+                if (depth == 0) return at;
+                depth -= 1;
             },
             else => {},
         }
     }
-    return false;
+    return null;
 }
 
 /// The edit that makes the string clobbers starting at `i.*` an empty
