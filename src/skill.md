@@ -167,9 +167,11 @@ a.zig:4:12: deprecated: @intFromEnum, use @backingInt or @bitCast
     hint: zig fmt rewrites it to @backingInt
 ```
 
-When std names no replacement the finding gives its reason, or the name
-alone: `zigdep explain <name>` prints the doc comment, which is all std
-says.
+When std names no replacement the finding gives its reason, or a hint
+read from std's source, or the name alone: `zigdep explain <name>` prints
+the doc comment, which is all std says. Default initialization, `.{}` or
+`T{}`, is a finding for the types std says to make with `.empty` or
+`.init`.
 
 A name this Zig no longer has is `removed`: the code does not compile,
 and the finding says when the name went and what took its place, from

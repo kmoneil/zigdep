@@ -10,6 +10,7 @@ const Io = std.Io;
 const builtins_zig = @import("builtins.zig");
 const catalog = @import("catalog.zig");
 const history_zig = @import("history.zig");
+const overlay = @import("overlay.zig");
 const index_zig = @import("index.zig");
 const Index = index_zig.Index;
 const ContainerId = index_zig.ContainerId;
@@ -43,9 +44,31 @@ pub const World = struct {
     /// time a name is missing here. Null in it when there is none to read,
     /// or this Zig is older than the history.
     past: ?struct { found: ?Past } = null,
+    /// The containers a way of using is deprecated for, as the overlay
+    /// says: default initialization of them. Worked out when first asked.
+    usage: ?std.AutoHashMapUnmanaged(ContainerId, overlay.Usage) = null,
 
     /// The history, and the release of it the std read is.
     pub const Past = struct { table: history_zig.Table, release: u8 };
+
+    /// The overlay's usage entry for `container`, if a way of using it is
+    /// deprecated.
+    pub fn usageOf(world: *World, container: ContainerId) Index.Error!?overlay.Usage {
+        if (world.usage == null) {
+            var map: std.AutoHashMapUnmanaged(ContainerId, overlay.Usage) = .empty;
+            for (try overlay.usageFor(world.arena, overlay.data, world.zig_version)) |entry| {
+                const id = try overlay.resolve(world, entry.path) orelse continue;
+                try map.put(world.arena, try world.index.leadsTo(id) orelse continue, entry);
+            }
+            world.usage = map;
+        }
+        return world.usage.?.get(container);
+    }
+
+    /// The overlay's hint for the deprecated `path`, where std gives none.
+    pub fn hint(world: *const World, path: []const u8) ?[]const u8 {
+        return overlay.hintFor(overlay.data, path, world.zig_version);
+    }
 
     /// The zig that writes the `builtin` module, and what running it takes.
     pub const BuiltinFrom = struct { gpa: Allocator, io: Io, zig_exe: []const u8 };

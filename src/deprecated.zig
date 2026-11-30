@@ -506,6 +506,16 @@ const Walker = struct {
         return null;
     }
 
+    /// The second line of a deprecated finding: when std says it goes, and
+    /// the overlay's hint where std names no replacement and gives no
+    /// reason.
+    fn hintOf(w: *Walker, item: []const u8, deprecation: World.Deprecation) Allocator.Error!?[]const u8 {
+        const said: ?[]const u8 = if (deprecation.replacement == null and deprecation.marker.reason == null) w.world.hint(item) else null;
+        const removal = deprecation.marker.removal orelse return said;
+        if (said) |hint| return try w.arena.print("{s}; to be removed {t} {s}", .{ hint, removal.when, removal.version });
+        return try w.arena.print("to be removed {t} {s}", .{ removal.when, removal.version });
+    }
+
     /// A finding for the name of the field access `node`, if what is left
     /// of it is a value whose type has that name as a deprecated member.
     fn reportMember(w: *Walker, node: Node.Index) Index.Error!void {
@@ -546,10 +556,7 @@ const Walker = struct {
             .offset = w.tree.tokenStart(token),
             .kind = .deprecated,
             .message = message,
-            .hint = if (deprecation.marker.removal) |removal|
-                try w.arena.print("to be removed {t} {s}", .{ removal.when, removal.version })
-            else
-                null,
+            .hint = try w.hintOf(item, deprecation),
             .item = item,
             .replacement = if (deprecation.replacement) |replacement| replacement.text else null,
             .removal = deprecation.marker.removal,
@@ -726,6 +733,7 @@ const Walker = struct {
         }
         if (tree.fullStructInit(&buffer, node)) |init| {
             const expected = try w.typeAt(init.ast.type_expr.unwrap() orelse return) orelse return;
+            if (init.ast.fields.len == 0) try w.checkDefault(node, expected, .exact);
             return w.checkFields(init.ast.fields, expected, .exact);
         }
         if (tree.fullCall(&call_buffer, node)) |call| return w.checkArguments(call);
@@ -755,7 +763,23 @@ const Walker = struct {
         const init = tree.fullStructInit(&buffer, node) orelse return;
         // `T{ ... }` is checked as its own type says.
         if (init.ast.type_expr != .none) return;
+        if (init.ast.fields.len == 0) try w.checkDefault(node, expected, confidence);
         try w.checkFields(init.ast.fields, expected, confidence);
+    }
+
+    /// A finding for `node`, `T{}` or `.{}` of type `expected`, when the
+    /// overlay says default initialization of it is deprecated.
+    fn checkDefault(w: *Walker, node: Node.Index, expected: ContainerId, confidence: Confidence) Index.Error!void {
+        const usage = try w.world.usageOf(expected) orelse return;
+        try w.out.append(w.arena, .{
+            .offset = w.tree.tokenStart(w.tree.firstToken(node)),
+            .kind = .deprecated,
+            .message = try w.arena.print("{s}: default initialization is deprecated, use {s}", .{ usage.path, usage.use }),
+            .item = usage.path,
+            .replacement = usage.use,
+            .confidence = confidence,
+            .left = .not_a_rename,
+        });
     }
 
     /// Checks `node`, compared with a value of type `expected`, if it is an

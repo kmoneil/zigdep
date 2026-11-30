@@ -51,6 +51,13 @@ comparison, where a decl literal does not compile at all:
 `builtin.mode == .Debug` is `removed`, use `.debug`. An `anytype`
 parameter says nothing: the options of `b.dependency` are not checked.
 
+Default initialization, `T{}` or `.{}`, is reported for the types std says
+are to be made with `.empty` or `.init` (a hash map, `std.enums.EnumMap`,
+`std.heap.ArenaAllocator.State`), and a deprecation std gives no word on
+ends with a hint from std's source: `std.array_list.Managed`, use
+`std.ArrayList`, the allocator passed to each method. Both come from a list
+the tests hold to the std it names, `src/overlay.zon`.
+
 The builtin functions the language deprecates are reported too
 (`@intFromEnum`, use `@backingInt` or `@bitCast`), with a hint for those
 `zig fmt` rewrites on its own.

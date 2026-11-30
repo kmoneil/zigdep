@@ -1,0 +1,32 @@
+// What std's doc comments do not give, written by hand from std's source
+// and the release notes, cited beside each entry. src/overlay.zig's tests
+// hold each to the std of the Zig it names: its path resolves there, and
+// it says no more than std would not. Kept by Zig version: an entry is for
+// the releases of that Zig's minor.
+.{
+    // A way of using a declaration that is itself fine: default
+    // initialization, `T{}` or `.{}` where the type is known.
+    .usage = .{
+        .{ .zig = "0.17.1", .path = "std.array_hash_map.Custom", .use = ".empty", .source = "std/array_hash_map.zig:69" },
+        .{ .zig = "0.17.1", .path = "std.enums.EnumMap", .use = ".empty", .source = "std/enums.zig:424" },
+        .{ .zig = "0.17.1", .path = "std.hash_map.HashMapUnmanaged", .use = ".empty", .source = "std/hash_map.zig:505" },
+        .{ .zig = "0.17.1", .path = "std.heap.ArenaAllocator.State", .use = ".init", .source = "std/heap/ArenaAllocator.zig:16" },
+    },
+    // A hint for a deprecation std names no replacement for, or a note that
+    // none is named anywhere (`hint` null): every one in the std of the Zig
+    // named whose marker gives no reason has one of these.
+    .hints = .{
+        .{ .zig = "0.17.1", .path = "std.ArrayList.getLast", .hint = "use last(), which is null when the list is empty, as std says getLastOrNull should", .source = "std/array_list.zig:1531, getLastOrNull: use last" },
+        .{ .zig = "0.17.1", .path = "std.Build.Step.Compile.out_filename", .note = "std's source names nothing to use in its place", .source = "std/Build/Step/Compile.zig:28" },
+        .{ .zig = "0.17.1", .path = "std.array_list.AlignedManaged", .hint = "use std.array_list.Aligned, the allocator passed to each method", .source = "0.15.1 release notes: ArrayList: make unmanaged the default" },
+        .{ .zig = "0.17.1", .path = "std.array_list.Managed", .hint = "use std.ArrayList, the allocator passed to each method", .source = "0.15.1 release notes: ArrayList: make unmanaged the default" },
+        .{ .zig = "0.17.1", .path = "std.heap.Check", .hint = "it is what the deprecated DebugAllocator.deinit returns; std.heap.SafeAllocator, which takes its place, has no leak check to return", .source = "std/heap/debug_allocator.zig:495" },
+        .{ .zig = "0.17.1", .path = "std.json.Array.getLast", .hint = "use last(), which is null when the array is empty", .source = "std/array_list.zig:605, getLastOrNull: use last" },
+        .{ .zig = "0.17.1", .path = "std.lang.Optimize.fromString", .note = "std's source names nothing to use in its place; it reads the old names, Debug and the rest", .source = "std/lang.zig:133" },
+        .{ .zig = "0.17.1", .path = "std.testing.TmpDir.parent_dir_path", .note = "std's source names nothing to use in its place", .source = "std/testing.zig:595" },
+        .{ .zig = "0.17.1", .path = "std.unicode.utf8Decode", .note = "std says why, an awkward API, and names nothing to use in its place", .source = "std/unicode.zig:101" },
+        .{ .zig = "0.17.1", .path = "std.unicode.wtf8Decode", .note = "std says why, an awkward API, and names nothing to use in its place", .source = "std/unicode.zig" },
+        .{ .zig = "0.17.1", .path = "std.zig.AllocPrintCmdOptions", .hint = "use std.zig.SubprocessCommand, which allocPrintCmd formats with", .source = "std/zig.zig:1376" },
+        .{ .zig = "0.17.1", .path = "std.zig.allocPrintCmd", .hint = "format a std.zig.SubprocessCommand, as allocPrintCmd's own body does", .source = "std/zig.zig:1376" },
+    },
+}
