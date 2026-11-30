@@ -46,7 +46,19 @@ The builtin functions the language deprecates are reported too
 (`@intFromEnum`, use `@backingInt` or `@bitCast`), with a hint for those
 `zig fmt` rewrites on its own.
 
-Not yet: names that are gone.
+A name the Zig in use no longer has is reported as `removed`, with when it
+went and what took its place, where the history zigdep is built with has
+it (every release from 0.11.0):
+
+```console
+$ zigdep src
+src/main.zig:9:16: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+src/text.zig:14:20: removed: std.mem.split was removed in 0.15.1 (deprecated since 0.11.0), use std.mem.splitSequence
+```
+
+What replaced a name std removed without a word of it comes from the
+release notes, in a list the tests hold to the history. A name no release
+had is a typo or the code's own, and is left to the compiler.
 
 ## Usage
 

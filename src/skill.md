@@ -97,9 +97,11 @@ zigdep reports only what it can look up, and never matches a name alone:
 does not report a deprecated member reached through a value whose type
 the file does not write (an `anytype`, what a `for` captures, the result
 of a generic's method, a type from another file), nor a deprecated field
-or enum literal written with no path (`.optimize = .ReleaseSafe`), nor a
-name that is already gone: the compiler reports those, and `zigdep
-explain <name>` says whether this Zig still has it.
+or enum literal written with no path (`.optimize = .ReleaseSafe`). A
+name that is gone is reported as `removed` when the history zigdep is
+built with has it (releases from 0.11.0), with what took its place; one
+gone from a Zig newer than that history, or never in std, is left to the
+compiler, and `zigdep explain <name>` says whether this Zig has it.
 
 ## Topics
 
@@ -164,6 +166,28 @@ a.zig:4:12: deprecated: @intFromEnum, use @backingInt or @bitCast
 When std names no replacement the finding gives its reason, or the name
 alone: `zigdep explain <name>` prints the doc comment, which is all std
 says.
+
+A name this Zig no longer has is `removed`: the code does not compile,
+and the finding says when the name went and what took its place, from
+std's own word or the release notes:
+
+```zig
+const std = @import("std");
+
+pub fn main() !void {
+    try std.io.getStdOut().writer().print("hi\n", .{});
+}
+```
+
+```console
+$ zigdep a.zig
+a.zig:4:13: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+```
+
+What took its place is seldom the old name under a new one: here a
+`File` whose writer wants a buffer, and a flush. Read the declaration
+(`zigdep explain std.Io.File.stdout` says where it is) before writing the
+call, rather than renaming.
 
 ### fix
 

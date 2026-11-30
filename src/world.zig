@@ -9,6 +9,7 @@ const Io = std.Io;
 
 const builtins_zig = @import("builtins.zig");
 const catalog = @import("catalog.zig");
+const history_zig = @import("history.zig");
 const index_zig = @import("index.zig");
 const Index = index_zig.Index;
 const ContainerId = index_zig.ContainerId;
@@ -38,6 +39,13 @@ pub const World = struct {
     /// Which builtin functions this Zig deprecates, read the first time a
     /// file uses one that some Zig does.
     deprecated_builtins: ?builtins_zig.Known = null,
+    /// The history, and which of its releases this std is: read the first
+    /// time a name is missing here. Null in it when there is none to read,
+    /// or this Zig is older than the history.
+    past: ?struct { found: ?Past } = null,
+
+    /// The history, and the release of it the std read is.
+    pub const Past = struct { table: history_zig.Table, release: u8 };
 
     /// The zig that writes the `builtin` module, and what running it takes.
     pub const BuiltinFrom = struct { gpa: Allocator, io: Io, zig_exe: []const u8 };
@@ -84,6 +92,28 @@ pub const World = struct {
     pub fn builtins(world: *World) Index.Error!*const builtins_zig.Known {
         if (world.deprecated_builtins == null) world.deprecated_builtins = try .read(world.index, world.zig_version);
         return &world.deprecated_builtins.?;
+    }
+
+    /// The history, and the release of it this std is. Null when it cannot
+    /// be read, or this Zig is older than all it holds.
+    pub fn history(world: *World) Allocator.Error!?*const Past {
+        if (world.past == null) world.past = .{ .found = try world.readPast() };
+        return if (world.past.?.found) |*found| found else null;
+    }
+
+    fn readPast(world: *World) Allocator.Error!?Past {
+        const table = history_zig.load(world.arena) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            error.NotAHistory => return null,
+        };
+        return .{ .table = table, .release = history_zig.releaseOf(table, world.zig_version) orelse return null };
+    }
+
+    /// What is said of `id`, if a `@compileError` was left in its place:
+    /// a use of it does not compile.
+    pub fn tombstone(world: *World, id: DeclId) Allocator.Error!?markers.Marker {
+        const marker = try catalog.markerOf(world.arena, world.index, id) orelse return null;
+        return if (marker.class == .tombstone) marker else null;
     }
 
     /// What is said of `id`, if it is marked deprecated.

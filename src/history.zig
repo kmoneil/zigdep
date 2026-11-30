@@ -279,6 +279,75 @@ pub fn instead(table: Table, path: []const u8) ?struct { use: []const u8, rest: 
     return .{ .use = found.use, .rest = found.rest };
 }
 
+/// Which release of the table a std is: the newest the table has that is
+/// not newer than `version`, or the newest when the version is not known.
+/// Null for a Zig older than the history.
+pub fn releaseOf(table: Table, version: ?std.SemanticVersion) ?u8 {
+    const v = version orelse return @intCast(table.releases.len - 1);
+    var found: ?u8 = null;
+    for (table.releases, 0..) |name, i| {
+        const release = std.SemanticVersion.parse(name) catch continue;
+        if (release.order(.{ .major = v.major, .minor = v.minor, .patch = v.patch }) != .gt) found = @intCast(i);
+    }
+    return found;
+}
+
+/// A path that release `target` no longer has, as the history says: when
+/// it went, and what to use.
+pub const Gone = struct {
+    /// The first release without it.
+    release: u8,
+    since: ?u8 = null,
+    /// What to write in its place: a path, or the replacement std named.
+    use: ?[]const u8 = null,
+    /// What std said besides, when it named no replacement: "use @Int".
+    reason: ?[]const u8 = null,
+    /// `use` and what follows it, for a path under a namespace that moved.
+    use_rest: []const u8 = "",
+};
+
+/// Whether `path` was in a release before `target` and is gone by it, and
+/// if so when, and what replaced it: as the last release with it said, or
+/// the overlay. Null when the history has it in `target`, or never had it.
+pub fn goneBy(table: Table, path: []const u8, target: u8) ?Gone {
+    const entry = table.find(path) orelse return null;
+    var before: ?Span = null;
+    for (entry.spans) |span| {
+        if (span.first > target) break;
+        before = span;
+    }
+    const span = before orelse return null;
+    if (span.last >= target) return null;
+    var gone: Gone = .{ .release = span.last + 1, .since = span.since, .use = span.replacement, .reason = span.reason };
+    if (gone.use == null and gone.reason == null) {
+        if (instead(table, path)) |said| {
+            gone.use = said.use;
+            gone.use_rest = said.rest;
+        }
+    }
+    return gone;
+}
+
+test "releaseOf and goneBy: what a release no longer has, from when, and what to use" {
+    const table = sample();
+    try std.testing.expectEqual(3, releaseOf(table, null).?);
+    try std.testing.expectEqual(2, releaseOf(table, .{ .major = 0, .minor = 13, .patch = 9 }).?);
+    try std.testing.expectEqual(3, releaseOf(table, .{ .major = 0, .minor = 18, .patch = 0 }).?);
+    try std.testing.expectEqual(null, releaseOf(table, .{ .major = 0, .minor = 10, .patch = 1 }));
+
+    const split = goneBy(table, "std.mem.split", 3).?;
+    try std.testing.expectEqual(3, split.release);
+    try std.testing.expectEqual(1, split.since.?);
+    try std.testing.expectEqualStrings("std.mem.splitSequence", split.use.?);
+    // There in the release asked about, or not yet: not gone.
+    try std.testing.expectEqual(null, goneBy(table, "std.mem.split", 2));
+    try std.testing.expectEqual(null, goneBy(table, "std.mem.find", 3));
+    try std.testing.expectEqual(null, goneBy(table, "std.mem.find", 1));
+    // Gone between two spans of it.
+    try std.testing.expectEqual(1, goneBy(table, "std.x.back", 1).?.release);
+    try std.testing.expectEqual(null, goneBy(table, "std.nothing", 3));
+}
+
 /// Writes what `table` holds of `path` as a line of `zigdep explain`:
 /// the releases it was in, from when they marked it deprecated and what
 /// they said to use, and the release it was gone from. Nothing when the
@@ -308,7 +377,9 @@ fn writeSpan(w: *Writer, table: Table, span: Span) Writer.Error!void {
     if (span.last != span.first) try w.print(" to {s}", .{if (span.last == newest) "now" else table.releases[span.last]});
     if (span.since) |since| try w.print(", deprecated from {s}", .{table.releases[since]});
     if (span.since != null or span.compile_error != null) {
-        if (span.replacement orelse span.reason) |use| try w.print(" (use {s})", .{use});
+        if (span.replacement) |use| {
+            try w.print(" (use {s})", .{use});
+        } else if (span.reason) |reason| try w.print(" ({s})", .{reason});
     }
     if (span.compile_error) |from| try w.print(", a compile error from {s}", .{table.releases[from]});
     if (span.last != newest) try w.print("; gone in {s}", .{table.releases[span.last + 1]});
@@ -324,7 +395,7 @@ test "describe: the spans, from when it was deprecated and what to use, and when
     try std.testing.expectEqualStrings(
         \\  history: in 0.11.0 or before to 0.13.0, deprecated from 0.12.0 (use std.mem.splitSequence); gone in 0.14.0 (of the releases from 0.11.0 to 0.14.0)
         \\  history: in 0.14.0 (of the releases from 0.11.0 to 0.14.0)
-        \\  history: in 0.11.0 or before; gone in 0.12.0; in 0.13.0 to now (use the other), a compile error from 0.13.0 (of the releases from 0.11.0 to 0.14.0)
+        \\  history: in 0.11.0 or before; gone in 0.12.0; in 0.13.0 to now (the other), a compile error from 0.13.0 (of the releases from 0.11.0 to 0.14.0)
         \\
     , out.written());
 }

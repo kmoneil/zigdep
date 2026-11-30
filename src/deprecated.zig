@@ -49,6 +49,7 @@ const index_zig = @import("index.zig");
 const Index = index_zig.Index;
 const ContainerId = index_zig.ContainerId;
 const DeclId = index_zig.DeclId;
+const history = @import("history.zig");
 const report = @import("report.zig");
 const Finding = report.Finding;
 const Confidence = report.Confidence;
@@ -335,6 +336,7 @@ const Walker = struct {
     fn report(w: *Walker, node: Node.Index) Index.Error!void {
         var site: Node.Index = undefined;
         const path = try w.resolvedAt(node, &site) orelse return;
+        if (try w.reportRemoved(node, site, path)) return;
         // The first deprecated name is where the finding points. What it
         // says is of the last one that has a replacement, since that
         // replacement is a whole path: `std.builtin.OptimizeMode` is
@@ -354,10 +356,153 @@ const Walker = struct {
         const said = chosen.?;
         const deprecation = (try w.world.deprecation(path.decls[said])).?;
 
-        var written: std.ArrayList(u8) = .empty;
-        try written.appendSlice(w.arena, path.root);
-        for (path.decls[0 .. said + 1]) |id| try written.print(w.arena, ".{s}", .{w.world.index.decl(id).name});
-        try w.add(path.tokens[at - path.bound], written.items, written.items, deprecation, .exact, try w.rewrite(path, said, site, deprecation));
+        const item = try w.writtenTo(path, said + 1);
+        try w.add(path.tokens[at - path.bound], item, item, deprecation, .exact, try w.rewrite(path, said, site, deprecation));
+    }
+
+    /// A `removed` finding for the path `node` is, if it uses a name this
+    /// Zig no longer has: one that resolves to a `@compileError` left in
+    /// its place, or the name after what resolves, when the history has it
+    /// gone by the release this std is. A name the history never had is a
+    /// typo or the file's own, and is not reported. Says whether there was
+    /// one.
+    fn reportRemoved(w: *Walker, node: Node.Index, site: Node.Index, path: Path) Index.Error!bool {
+        for (path.decls[path.bound..], path.bound..) |id, i| {
+            const marker = try w.world.tombstone(id) orelse continue;
+            const item = try w.writtenTo(path, i + 1);
+            const message = if (marker.replacement) |use|
+                try w.arena.print("{s}, use {s}", .{ item, use })
+            else if (marker.reason) |reason|
+                try w.arena.print("{s}: {s}", .{ item, reason })
+            else
+                item;
+            try w.addRemoved(path.tokens[i - path.bound], item, message, marker.replacement);
+            return true;
+        }
+        const in = path.container orelse return false;
+        const names = try w.namesAfter(node, site);
+        if (names.len == 0) return false;
+        // There, and not reached by a pub path: not the history's to say.
+        if (w.world.index.member(in, index_zig.identifier(w.tree, names[0])) != null) return false;
+        const past = try w.world.history() orelse return false;
+        // The longest that the history has gone: `std.io.getStdOut` before
+        // `std.io`.
+        const base = try w.writtenTo(path, path.decls.len);
+        var length = names.len;
+        while (length > 0) : (length -= 1) {
+            var item: std.ArrayList(u8) = .empty;
+            try item.appendSlice(w.arena, base);
+            for (names[0..length]) |token| try item.print(w.arena, ".{s}", .{index_zig.identifier(w.tree, token)});
+            const gone = history.goneBy(past.table, item.items, past.release) orelse continue;
+            try w.addGone(names[0], item.items, gone, past.table);
+            return true;
+        }
+        return false;
+    }
+
+    /// The names of the field accesses that go on from the path at `site`
+    /// to `node`, as far as no call is between: `io` and `getStdOut` of
+    /// `std.io.getStdOut().writer()` when `std` is what resolves.
+    fn namesAfter(w: *Walker, node: Node.Index, site: Node.Index) Allocator.Error![]const Ast.TokenIndex {
+        const tree = w.tree;
+        var names: std.ArrayList(Ast.TokenIndex) = .empty;
+        var at = node;
+        while (at != site) {
+            switch (tree.nodeTag(at)) {
+                .field_access => {
+                    const lhs, const name = tree.nodeData(at).node_and_token;
+                    try names.append(w.arena, name);
+                    at = lhs;
+                },
+                .grouped_expression => at = tree.nodeData(at).node_and_token[0],
+                .call, .call_comma, .call_one, .call_one_comma => {
+                    // What comes after a call is a member of what it returns.
+                    names.clearRetainingCapacity();
+                    var buffer: [1]Node.Index = undefined;
+                    at = tree.fullCall(&buffer, at).?.ast.fn_expr;
+                },
+                else => return &.{},
+            }
+        }
+        std.mem.reverse(Ast.TokenIndex, names.items);
+        return names.items;
+    }
+
+    /// The path as written up to its `count`th declaration: `std.mem` of
+    /// `std.mem.indexOf` for 1.
+    fn writtenTo(w: *Walker, path: Path, count: usize) Allocator.Error![]const u8 {
+        var text: std.ArrayList(u8) = .empty;
+        try text.appendSlice(w.arena, path.root);
+        for (path.decls[0..count]) |id| try text.print(w.arena, ".{s}", .{w.world.index.decl(id).name});
+        return text.items;
+    }
+
+    /// Appends the `removed` finding for `item`, which the history has
+    /// gone as `gone` says, at `token`.
+    fn addGone(w: *Walker, token: Ast.TokenIndex, item: []const u8, gone: history.Gone, table: history.Table) Index.Error!void {
+        var message: std.ArrayList(u8) = .empty;
+        try message.print(w.arena, "{s} was removed in {s}", .{ item, table.releases[gone.release] });
+        if (gone.since) |since| try message.print(w.arena, " (deprecated since {s})", .{table.releases[since]});
+        const use: ?[]const u8 = if (gone.use) |u| try w.followed(try w.arena.print("{s}{s}", .{ u, gone.use_rest }), table) else null;
+        if (use) |u| {
+            try message.print(w.arena, ", use {s}", .{u});
+        } else if (gone.reason) |reason| try message.print(w.arena, ": {s}", .{reason});
+        try w.addRemoved(token, item, message.items, use);
+    }
+
+    /// What to write in place of a name the history says to use `use`
+    /// for: `use`, or what took its place in turn, when the history has
+    /// it gone too or this std marks it deprecated, a few times over.
+    fn followed(w: *Walker, use: []const u8, table: history.Table) Index.Error![]const u8 {
+        const past = (try w.world.history()).?;
+        var now = use;
+        for (0..3) |_| {
+            if (!std.mem.startsWith(u8, now, "std.")) return now;
+            if (history.goneBy(table, now, past.release)) |gone| {
+                now = try w.arena.print("{s}{s}", .{ gone.use orelse return now, gone.use_rest });
+                continue;
+            }
+            const id = try w.resolveText(now) orelse return now;
+            const deprecation = try w.world.deprecation(id) orelse return now;
+            now = (deprecation.replacement orelse return now).text;
+        }
+        return now;
+    }
+
+    /// The declaration the std path `text` names in this std, if every
+    /// name of it resolves.
+    fn resolveText(w: *Walker, text: []const u8) Index.Error!?DeclId {
+        const root = try w.world.root("std") orelse return null;
+        var names: std.ArrayList([]const u8) = .empty;
+        var it = std.mem.splitScalar(u8, text["std.".len..], '.');
+        while (it.next()) |name| try names.append(w.arena, name);
+        const out = try w.arena.alloc(DeclId, names.items.len);
+        if (try w.world.index.resolve(root, names.items, true, out) != names.items.len) return null;
+        return out[out.len - 1];
+    }
+
+    fn addRemoved(w: *Walker, token: Ast.TokenIndex, item: []const u8, message: []const u8, use: ?[]const u8) Allocator.Error!void {
+        try w.out.append(w.arena, .{
+            .offset = w.tree.tokenStart(token),
+            .kind = .removed,
+            .message = message,
+            .item = item,
+            .replacement = use,
+            .confidence = .exact,
+            .left = .removed,
+        });
+    }
+
+    /// The first release the history has marking `item` deprecated, of
+    /// the span that reaches the release this std is.
+    fn sinceOf(w: *Walker, item: []const u8) Allocator.Error!?[]const u8 {
+        const past = try w.world.history() orelse return null;
+        const entry = past.table.find(item) orelse return null;
+        for (entry.spans) |span| {
+            if (span.first > past.release or span.last < past.release) continue;
+            return past.table.releases[span.since orelse return null];
+        }
+        return null;
     }
 
     /// A finding for the name of the field access `node`, if what is left
@@ -407,6 +552,7 @@ const Walker = struct {
             .item = item,
             .replacement = if (deprecation.replacement) |replacement| replacement.text else null,
             .removal = deprecation.marker.removal,
+            .since = try w.sinceOf(item),
             .confidence = confidence,
             .fix = switch (rewritten) {
                 .fix => |fix| fix,

@@ -52,6 +52,8 @@ pub const Finding = struct {
     replacement: ?[]const u8 = null,
     /// When std says the name goes.
     removal: ?markers.Removal = null,
+    /// The first release the history has marking it deprecated.
+    since: ?[]const u8 = null,
     confidence: ?Confidence = null,
     /// The rewrite `--fix` makes, when it makes one.
     fix: ?Fix = null,
@@ -81,6 +83,9 @@ pub const Finding = struct {
         /// The new name is in another part of std, and the file has no
         /// name in scope to write it from.
         no_name_in_scope,
+        /// The name is gone from this Zig: the history says what replaced
+        /// it, and what replaced it is seldom the same declaration.
+        removed,
 
         pub fn text(left: Left) []const u8 {
             return switch (left) {
@@ -89,6 +94,7 @@ pub const Finding = struct {
                 .no_replacement => "no replacement named",
                 .not_a_rename => "not a rename",
                 .no_name_in_scope => "no name in scope for the new path",
+                .removed => "gone from this Zig",
             };
         }
     };
@@ -173,7 +179,8 @@ const Entry = struct {
     item: ?[]const u8 = null,
     replacement: ?[]const u8 = null,
     removal: ?markers.Removal = null,
-    /// The Zig version the name was deprecated in: not known yet.
+    /// The first release the history has marking the name deprecated:
+    /// `0.16.0`, or `0.11.0` for one marked from the first it read.
     since: ?[]const u8 = null,
     confidence: ?Confidence = null,
     /// Whether `--fix` rewrites it.
@@ -218,6 +225,7 @@ pub const Out = struct {
             .item = f.item,
             .replacement = f.replacement,
             .removal = f.removal,
+            .since = f.since,
             .confidence = f.confidence,
             .fixable = f.fix != null,
             .message = f.message,

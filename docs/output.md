@@ -57,7 +57,9 @@ is `null`.
   - `when`: `in` or `after`. `in` 0.18.0 is gone in 0.18.0; `after` 0.18.0
     is still there in 0.18.0.
   - `version`: as the standard library writes it: `0.18.0`.
-- `since`: the Zig version that deprecated the name. Always `null` for now.
+- `since`: for `deprecated`, the first release the history has marking
+  the name deprecated (`0.16.0`; `0.11.0` for one marked in the first it
+  read), or `null` when it has none.
 - `confidence`: `exact` when every name in the path was looked up in the
   standard library read; `inferred` when the type of a value on the way was
   worked out from the file. `null` for `allow` and `error`.
