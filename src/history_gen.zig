@@ -150,7 +150,7 @@ fn markOf(arena: Allocator, scratch: Allocator, index: *Index, reach: *const cat
 /// mended.
 fn sayUnreadable(gpa: Allocator, arena: Allocator, io: Io, dir: Io.Dir, path: []const u8) !void {
     const text = try dir.readFileAllocOptions(io, path, arena, .limited(1 << 26), .of(u8), 0);
-    var tree = try std.zig.Ast.parse(gpa, try mend.mend(arena, text), .{});
+    var tree = try std.zig.Ast.parse(gpa, (try mend.mend(arena, text, .all)).?, .{});
     defer tree.deinit(gpa);
     if (tree.errors.len == 0) return std.debug.print("  unreadable: {s}\n", .{path});
     const first = tree.errors[0];

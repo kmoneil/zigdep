@@ -78,8 +78,8 @@ std.Target.Cpu.Arch.isRISCV	deprecated	std.Target.Cpu.Arch.isRiscv	whole	in 0.18
 std.Target.Cpu.Arch.isSPARC	deprecated	std.Target.Cpu.Arch.isSparc	whole	in 0.18.0	alias	Target.zig:1662
 std.Target.Cpu.Arch.isSpirV	deprecated	std.Target.Cpu.Arch.isSpirv	whole	in 0.18.0	alias	Target.zig:1672
 std.Target.Os.Tag.isBSD	deprecated	-	-	in 0.18.0	-	Target.zig:94
-std.Target.Query.allocDescription	deprecated	std.Target.Query.zigTriple	whole	-	forwards to .zigTriple	Target/Query.zig:557
-std.Target.Query.setGnuLibCVersion	deprecated	std.Target.Query.glibc_version	whole	-	-	Target/Query.zig:562
+std.Target.Query.allocDescription	deprecated	std.Target.Query.zigTriple	whole	in 0.18.0	forwards to .zigTriple	Target/Query.zig:557
+std.Target.Query.setGnuLibCVersion	deprecated	std.Target.Query.glibc_version	whole	in 0.18.0	-	Target/Query.zig:562
 std.Target.hurdTuple	deprecated	std.zig.target.hurdTuple	whole	in 0.18.0	-	Target.zig:2221
 std.Target.hurdTupleSimple	deprecated	std.zig.target.hurdTupleSimple	whole	in 0.18.0	-	Target.zig:2216
 std.Target.linuxTriple	deprecated	std.zig.target.linuxTriple	whole	in 0.18.0	-	Target.zig:2231

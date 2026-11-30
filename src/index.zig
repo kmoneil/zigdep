@@ -121,15 +121,16 @@ pub const Index = struct {
     given: std.StringHashMapUnmanaged([:0]const u8) = .empty,
     /// The files that were there and did not parse.
     unparsed: usize = 0,
-    /// Read a file of an older Zig that does not parse as it is, mended
-    /// (`mend.zig`): for the history, which reads every release's std.
+    /// Mend a std file that does not parse as it is with all `mend.zig`
+    /// knows, `usingnamespace` too: for the history, which reads every
+    /// release's std. Without it, only with what keeps every name.
     tolerant: bool = false,
     /// Where a project's files are read from, by the paths they are checked
     /// by: what a checked file imports by path is read from here. Null
     /// when none is: a checked file's imports are then not followed.
     project: ?struct { io: Io, dir: Io.Dir } = null,
-    /// With `tolerant`, how many files parsed only once mended, and the
-    /// paths of those that did not parse even then.
+    /// How many std files parsed only once mended, and, with `tolerant`,
+    /// the paths of those that did not parse even then.
     mended: usize = 0,
     unreadable: std.ArrayList([]const u8) = .empty,
 
@@ -559,10 +560,14 @@ pub const Index = struct {
         const arena = index.arena_state.allocator();
         const gpa = index.arena_state.child_allocator;
         var tree = try Ast.parse(gpa, text, .{});
-        if (tree.errors.len > 0 and index.tolerant) {
-            tree.deinit(gpa);
-            tree = try Ast.parse(gpa, try mend.mend(arena, text), .{});
-            if (tree.errors.len == 0) index.mended += 1;
+        // A std of another Zig than the parser's: mended (mend.zig). A
+        // project's file is as its author wrote it.
+        if (tree.errors.len > 0 and !in_project) {
+            if (try mend.mend(arena, text, if (index.tolerant) .all else .keeping_names)) |mended| {
+                tree.deinit(gpa);
+                tree = try Ast.parse(gpa, mended, .{});
+                if (tree.errors.len == 0) index.mended += 1;
+            }
         }
         if (tree.errors.len > 0) {
             tree.deinit(gpa);
@@ -1248,6 +1253,32 @@ test "open: a checked file's names lead into std, and the files beside it are no
     const run = (try index.typeOf(index.member(inner, "run").?)).?;
     try std.testing.expectEqual(run, (try index.typeOf(index.member(file, "make").?)).?);
     try std.testing.expectEqual(run, (try typeOfPath(&index, root, "Build.addRun")).?);
+}
+
+test "a std file a newer Zig wrote is read mended; one with a usingnamespace is not" {
+    var index: Index = .init(std.testing.allocator, .{ .memory = &.{
+        .{ .path = "std.zig", .text =
+        \\pub const mem = @import("mem.zig");
+        \\pub const os = @import("os.zig");
+        \\
+        },
+        .{ .path = "mem.zig", .text =
+        \\pub const Bits = bitpack struct(u8) { a: u8 };
+        \\pub fn find() void {}
+        \\
+        },
+        .{ .path = "os.zig", .text =
+        \\pub usingnamespace @import("mem.zig");
+        \\pub const x = 1;
+        \\
+        },
+    } });
+    defer index.deinit();
+    const root = (try index.addModule("std", "std.zig")).?;
+    try expectResolves(&index, root, "mem.find", "mem@std.zig find@mem.zig");
+    try expectResolves(&index, root, "os.x", "os@std.zig");
+    try std.testing.expectEqual(1, index.mended);
+    try std.testing.expectEqual(1, index.unparsed);
 }
 
 test "forwardsTo: a function that only passes its parameters on, in their order" {

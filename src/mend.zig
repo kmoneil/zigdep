@@ -37,8 +37,23 @@ pub const using_name = "usingnamespace";
 /// Bytes `start` up to `end` become `text`.
 const Edit = struct { start: usize, end: usize, text: []const u8 };
 
-/// `source` rewritten as above. Allocated with `arena`.
-pub fn mend(arena: Allocator, source: [:0]const u8) Allocator.Error![:0]const u8 {
+/// What a mend may change.
+pub const Mode = enum {
+    /// All of the above: for the history, which records a mended
+    /// `usingnamespace` as a re-export and calls nothing that came
+    /// through one absent.
+    all,
+    /// Only what leaves every name the file declares where a lookup finds
+    /// it: for a std read as it is checked against. The names a
+    /// `usingnamespace` brought in are in no declaration of the mended
+    /// file, and a check would call them gone, so a file with one is not
+    /// mended.
+    keeping_names,
+};
+
+/// `source` rewritten as above. Null when `mode` is `keeping_names` and
+/// the file has a `usingnamespace`. Allocated with `arena`.
+pub fn mend(arena: Allocator, source: [:0]const u8, mode: Mode) Allocator.Error!?[:0]const u8 {
     // Tabs first: the tokenizer stops at an invalid token.
     const text = try arena.dupeSentinel(u8, source, 0);
     std.mem.replaceScalar(u8, text, '\t', ' ');
@@ -48,6 +63,8 @@ pub fn mend(arena: Allocator, source: [:0]const u8) Allocator.Error![:0]const u8
     while (true) {
         const token = tokenizer.next();
         if (token.tag == .eof) break;
+        if (mode == .keeping_names and token.tag == .identifier and std.mem.eql(u8, text[token.loc.start..token.loc.end], "usingnamespace") and
+            (tokens.items.len == 0 or tokens.items[tokens.items.len - 1].tag != .period)) return null;
         try tokens.append(arena, token);
     }
     var out: std.ArrayList(u8) = .empty;
@@ -60,7 +77,7 @@ pub fn mend(arena: Allocator, source: [:0]const u8) Allocator.Error![:0]const u8
         at = edit.end;
     }
     try out.appendSlice(arena, text[at..]);
-    return out.toOwnedSliceSentinel(arena, 0);
+    return try out.toOwnedSliceSentinel(arena, 0);
 }
 
 /// The edit the token at `i.*` starts, if it starts one. Moves `i` to the
@@ -173,7 +190,7 @@ fn endsOperand(tag: Token.Tag) bool {
 fn expectMended(source: [:0]const u8, expected: []const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
-    const mended = try mend(arena_state.allocator(), source);
+    const mended = (try mend(arena_state.allocator(), source, .all)).?;
     try std.testing.expectEqualStrings(expected, mended);
     var tree = try std.zig.Ast.parse(std.testing.allocator, mended, .{});
     defer tree.deinit(std.testing.allocator);
@@ -290,5 +307,16 @@ test "mend: async as a name stays; clobbers as strings become an empty struct, l
         \\    );
         \\}
         \\
+    );
+}
+
+test "mend: keeping names, a file with a usingnamespace is not mended; one with bitpack is" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqual(null, try mend(arena, "pub usingnamespace @import(\"a.zig\");\nconst b = [_]u8{0} ** 2;\n", .keeping_names));
+    try std.testing.expectEqualStrings(
+        "const T = packed struct(u8) { a: u8 };\nconst u = e.usingnamespace;\n",
+        (try mend(arena, "const T = bitpack struct(u8) { a: u8 };\nconst u = e.usingnamespace;\n", .keeping_names)).?,
     );
 }

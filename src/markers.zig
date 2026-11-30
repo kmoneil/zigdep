@@ -153,22 +153,37 @@ fn itself(line: []const u8) ?usize {
 }
 
 /// The text between backticks in `said`, if exactly one such text is
-/// there: two are alternatives, or a name and an argument, and the
-/// sentence around them is what says which.
+/// there and the sentence does not only point at it: two are
+/// alternatives, or a name and an argument, and the sentence around them
+/// is what says which.
 fn onlyBackticked(said: []const u8) ?[]const u8 {
     const open = std.mem.findScalar(u8, said, '`') orelse return null;
     const close = std.mem.findScalarPos(u8, said, open + 1, '`') orelse return null;
     if (std.mem.findScalarPos(u8, said, close + 1, '`') != null) return null;
     if (close == open + 1) return null;
+    if (pointsAt(said[0..open])) return null;
     return said[open + 1 .. close];
 }
 
+/// Whether `before`, a sentence up to a name, says where to read about
+/// the name or calls it deprecated too, rather than naming what to use:
+/// "see doc comment on `setColor`", "only supported by the deprecated
+/// `setColor` API".
+fn pointsAt(before: []const u8) bool {
+    const words = std.mem.trimEnd(u8, before, " ");
+    for ([_][]const u8{ "comment on", word }) |end| {
+        if (std.ascii.endsWithIgnoreCase(words, end)) return true;
+    }
+    return false;
+}
+
 /// "to be removed after 0.18.0", "to be removed in 0.18.0", "To be
-/// removed after Zig 0.17.0."
+/// removed after Zig 0.17.0.", "Will be removed in 0.18.0."
 fn removal(said: []const u8) ?FoundRemoval {
-    const clause = "to be removed ";
-    const start = std.ascii.findIgnoreCase(said, clause) orelse return null;
-    var rest = said[start + clause.len ..];
+    const start, const clause_len = for ([_][]const u8{ "to be removed ", "will be removed " }) |clause| {
+        if (std.ascii.findIgnoreCase(said, clause)) |at| break .{ at, clause.len };
+    } else return null;
+    var rest = said[start + clause_len ..];
     const when: Removal.When = if (std.mem.cutPrefix(u8, rest, "after ")) |cut| when: {
         rest = cut;
         break :when .after;
@@ -220,12 +235,25 @@ test "read: the leading phrasings, each with its one replacement" {
     try expectRead("Deprecated; see `WindowsPath2`", "deprecated WindowsPath2|-|-");
 }
 
+test "read: a name the sentence only points at is no replacement" {
+    try expectRead(
+        "Deprecated; see doc comment on `setColor`.\n\nTo be deleted before Zig 0.19.0 alongside `setColor`.",
+        "deprecated -|see doc comment on `setColor`|-",
+    );
+    try expectRead(
+        "Deprecated, and only supported by the deprecated `setColor` API.\n\nWindows 10 RS1 introduced support for ANSI escape codes.",
+        "deprecated -|and only supported by the deprecated `setColor` API|-",
+    );
+}
+
 test "read: a removal version, in the same paragraph" {
     try expectRead("Deprecated, to be removed after 0.18.0", "deprecated -|-|after 0.18.0");
     try expectRead("Deprecated; to be removed in 0.18.0. Check for relevant tags instead.", "deprecated -|Check for relevant tags instead|in 0.18.0");
     try expectRead("Deprecated; to be removed in 0.18.0. Use `isAarch64` instead.", "deprecated isAarch64|-|in 0.18.0");
     try expectRead("Deprecated in favor of `@typeInfo`.  To be removed after 0.17.0 is tagged.", "deprecated @typeInfo|-|after 0.17.0");
     try expectRead("Deprecated; use readAllocAll. to be removed after 0.17.", "deprecated -|use readAllocAll|after 0.17");
+    try expectRead("Deprecated; use `zigTriple` instead. Will be removed in 0.18.0.", "deprecated zigTriple|-|in 0.18.0");
+    try expectRead("Deprecated; will be removed in 0.19.0. Use `.n32`.", "deprecated .n32|-|in 0.19.0");
     try expectRead("Deprecated; use `lang`.\nTo be removed after Zig 0.17.0.", "deprecated lang|-|after 0.17.0");
     try expectRead(
         "Deprecated in favor of `std.lang.Optimize.runtimeSafety`, to be removed after 0.18.0\n\nReturns whether the standard library has safety checks enabled, found via `x`.",

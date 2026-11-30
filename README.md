@@ -140,8 +140,12 @@ code heavy with `builtin.os` far fewer. `--fix` and `--update-baseline`
 want the zig.
 
 A std newer than every release the history has (a master build, its
-version asked of its zig) is judged as it is, and a name the newest release had that it lacks is
-`removed after` that release.
+version asked of its zig) is judged as it is, and a name the newest
+release had that it lacks is `removed after` that release. A file of
+another Zig's std in syntax zigdep's parser does not take (master's
+`bitpack struct`, an older std's `a ** n`) is read mended; one with a
+`usingnamespace` is left unread, since the names it brought in would
+look gone.
 
 `--format github` writes the reports as GitHub Actions annotations, and
 `--format json` as one array; [docs/output.md](docs/output.md) lists its

@@ -151,7 +151,7 @@ if [ -z "$url" ] || [ -z "$hash" ]; then
 	to_do+=("index.json has no $host build of $version: steps 3 to 6 need one")
 elif [ -x "$zig_dir/zig" ] && [ "$(cat "$zig_dir/SHA256" 2>/dev/null)" = "$hash" ]; then
 	new_zig=$zig_dir/zig
-	echo "$zig_dir has it already"
+	did+=("the $host compiler was in $zig_dir already, its SHA-256 as index.json says")
 else
 	tarball=$work/$(basename "$url")
 	echo "downloading $url"
@@ -313,7 +313,7 @@ elif zig build >/dev/null 2>&1; then
 	did+=("checked the corpus against $version's std: $work/corpus.txt")
 	to_read+=("$work/corpus.txt: a project with many more findings against $version is the upgrade's to-do list; scripts/read-sample.sh picks some to read by hand (t27)")
 	[ -n "$new_zig" ] || to_read+=("step 7 ran with --zig-lib-dir, so no use of \`builtin\` was checked against $version: its counts are low by those")
-	[ "$key" = master ] && to_read+=("for master, zigdep's embedded history ends at $(grep -o '\.version = "[^"]*"' "$manifest" | tail -1 | cut -d'"' -f2): a name it deprecates that master removed is reported by neither rule, so master's counts are low by those (t24)")
+	[ "$key" = master ] && to_read+=("for master, zigdep's embedded history ends at $(grep -o '\.version = "[^"]*"' "$manifest" | tail -1 | cut -d'"' -f2): what master dropped is reported as removed after it, with no release notes to point to (t24)")
 else
 	to_do+=("zigdep does not build with the zig on the PATH, for step 7")
 fi
