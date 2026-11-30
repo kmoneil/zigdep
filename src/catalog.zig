@@ -163,7 +163,26 @@ pub fn replacement(arena: Allocator, index: *Index, reach: *const Reach, id: Dec
     at = try publicName(index, at) orelse return as_written;
     const path = try reach.pathOf(arena, index, at) orelse return as_written;
     if (rest.len == 0) return .{ .text = path, .resolved = .whole, .renames = try sameContainer(index, id, at) };
-    return .{ .text = try arena.print("{s}.{s}", .{ path, rest }), .resolved = .part };
+    return .{ .text = try arena.print("{s}.{s}", .{ path, rest }), .resolved = .part, .renames = setFrom(index, at, rest, id) };
+}
+
+/// Whether `field` of the value `holder` is declared, is set from `id`
+/// itself: `pub const target: std.Target = .{ .os = os, ... };` beside
+/// `pub const os`, so `target.os` is `os` and writing one for the other
+/// changes nothing but the name.
+fn setFrom(index: *const Index, holder: DeclId, field: []const u8, id: DeclId) bool {
+    const h = index.decl(holder);
+    if (h.kind != .constant or h.container != index.decl(id).container) return false;
+    const tree = &index.fileOf(holder).tree;
+    const init_node = (tree.fullVarDecl(h.node) orelse return false).ast.init_node.unwrap() orelse return false;
+    var buffer: [2]std.zig.Ast.Node.Index = undefined;
+    const init = tree.fullStructInit(&buffer, init_node) orelse return false;
+    for (init.ast.fields) |value| {
+        // `.name = value`: the name is two tokens before the value.
+        if (!std.mem.eql(u8, tree.tokenSlice(tree.firstToken(value) - 2), field)) continue;
+        return tree.nodeTag(value) == .identifier and std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(value)), index.decl(id).name);
+    }
+    return false;
 }
 
 /// Whether `a` and `b` are two names for one container: `std.fs.path` and

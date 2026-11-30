@@ -8,7 +8,12 @@ The README shows each of these in short; this is the whole of it.
 
 - the new name is the same declaration under another name
   (`std.mem.indexOf` is `std.mem.find`, `std.fs.path` is
-  `std.Io.Dir.path`);
+  `std.Io.Dir.path`), on a value of the type too (`r.readAlloc` is
+  `r.readAllocAll` on a `*std.Io.Reader`, `list.getLastOrNull()` is
+  `list.last()`), and from `@import("builtin")` written in place;
+- the new path is a field of another declaration set from the old name
+  itself, the same value: `builtin.os` is `builtin.target.os`, as
+  `builtin.target` is `.{ .os = os, ... }`;
 - the old function does nothing but pass its arguments on, so a call of it
   is a call of what it calls: `std.fmt.bufPrint(buf, f, args)` becomes
   `std.mem.print(buf, f, args)`, and `std.fmt.allocPrint(gpa, f, args)`

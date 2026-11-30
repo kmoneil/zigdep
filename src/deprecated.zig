@@ -708,7 +708,25 @@ const Walker = struct {
         const type_path = (try w.world.paths()).paths.get(receiver) orelse return;
         const item = try w.arena.print("{s}.{s}", .{ type_path, index.decl(member).name });
         const said = try w.arena.print("{s} ({s} is a {s})", .{ item, w.sourceOf(lhs), type_path });
-        try w.add(name_token, item, said, deprecation, .inferred, .{ .left = .inferred });
+        const renamed: Rewrite = if (try w.renamedOn(receiver, member, deprecation)) |name|
+            .{ .fix = .{ .start = tree.tokenStart(name_token), .end = tree.tokenStart(name_token) + tree.tokenSlice(name_token).len, .text = name } }
+        else
+            .{ .left = .inferred };
+        try w.add(name_token, item, said, deprecation, .inferred, renamed);
+    }
+
+    /// The name to write for `member` of `receiver`, deprecated as
+    /// `deprecation` says, when it is another name for a member of the same
+    /// type, `pub const readAlloc = readAllocAll;`, which is not marked: on
+    /// a value of that type, the one is the other.
+    fn renamedOn(w: *Walker, receiver: ContainerId, member: DeclId, deprecation: World.Deprecation) Index.Error!?[]const u8 {
+        const replacement = deprecation.replacement orelse return null;
+        if (!replacement.renames) return null;
+        const index = w.world.index;
+        const target = try index.aliasOf(member) orelse return null;
+        const d = index.decl(target);
+        if (d.container != receiver or !d.is_pub or try w.world.deprecation(target) != null) return null;
+        return d.name;
     }
 
     /// `node` as the file writes it, without parentheses around it, when
@@ -777,7 +795,7 @@ const Walker = struct {
         // deprecated one back to the name the path starts with.
         var written = said - path.bound;
         while (true) {
-            const token = if (written > 0) path.tokens[written - 1] else rootToken(tree, path.tokens[0]) orelse break;
+            const token = if (written > 0) path.tokens[written - 1] else rootToken(tree, path.tokens[0]) orelse importEnd(tree, path) orelse break;
             const full = try w.fullPath(path, path.bound + written);
             if (leads(full, target) and plain(tree, token, said_token)) {
                 // The name alone where only the name changes: what is
@@ -894,6 +912,16 @@ const Walker = struct {
     fn rootToken(tree: *const Ast, first: Ast.TokenIndex) ?Ast.TokenIndex {
         if (first < 2) return null;
         if (tree.tokenTag(first - 1) != .period or tree.tokenTag(first - 2) != .identifier) return null;
+        return first - 2;
+    }
+
+    /// For a path that starts at `@import(...)` itself, `@import("builtin").os`,
+    /// the `)` that ends it: the names after are the path, and the call
+    /// stays as written.
+    fn importEnd(tree: *const Ast, path: Path) ?Ast.TokenIndex {
+        if (path.bound != 0) return null;
+        const first = path.tokens[0];
+        if (first < 2 or tree.tokenTag(first - 1) != .period or tree.tokenTag(first - 2) != .r_paren) return null;
         return first - 2;
     }
 
