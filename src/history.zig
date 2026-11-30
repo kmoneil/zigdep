@@ -151,23 +151,28 @@ fn decodeFrom(arena: Allocator, r: *Reader) ReadError!Table {
     const entries = try arena.alloc(Entry, try r.takeInt(u32, .little));
     var before: []const u8 = "";
     for (entries) |*entry| {
-        const shared = try r.takeInt(u16, .little);
-        if (shared > before.len) return error.NotAHistory;
-        const path = try std.mem.concat(arena, u8, &.{ before[0..shared], try take16(r) });
-        // Sorted, as `find` searches them.
-        if (std.mem.order(u8, before, path) != .lt) return error.NotAHistory;
-        before = path;
-        const spans = try arena.alloc(Span, try r.takeByte());
-        if (spans.len == 0) return error.NotAHistory;
-        for (spans, 0..) |*span, i| {
-            span.* = try decodeSpan(r, releases.len);
-            // In order, none touching another.
-            if (i > 0 and span.first <= @as(usize, spans[i - 1].last) + 1) return error.NotAHistory;
-        }
-        entry.* = .{ .path = path, .spans = spans };
+        entry.* = try decodeEntry(arena, r, before, releases.len);
+        before = entry.path;
     }
     if (r.bufferedLen() != 0) return error.NotAHistory;
     return .{ .releases = releases, .entries = entries };
+}
+
+/// An entry, its path front-coded against `before`, the one before it.
+fn decodeEntry(arena: Allocator, r: *Reader, before: []const u8, releases: usize) ReadError!Entry {
+    const shared = try r.takeInt(u16, .little);
+    if (shared > before.len) return error.NotAHistory;
+    const path = try std.mem.concat(arena, u8, &.{ before[0..shared], try take16(r) });
+    // Sorted, as `find` searches them.
+    if (std.mem.order(u8, before, path) != .lt) return error.NotAHistory;
+    const spans = try arena.alloc(Span, try r.takeByte());
+    if (spans.len == 0) return error.NotAHistory;
+    for (spans, 0..) |*span, i| {
+        span.* = try decodeSpan(r, releases);
+        // In order, none touching another.
+        if (i > 0 and span.first <= @as(usize, spans[i - 1].last) + 1) return error.NotAHistory;
+    }
+    return .{ .path = path, .spans = spans };
 }
 
 fn decodeSpan(r: *Reader, releases: usize) ReadError!Span {
