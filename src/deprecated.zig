@@ -608,6 +608,8 @@ const Walker = struct {
         const release = @min(past.release, past.table.releases.len - 1);
         for (entry.spans) |span| {
             if (span.first > release or span.last < release) continue;
+            // Taken back by this release: not deprecated, so since none.
+            if (span.ended) |ended| if (ended <= release) return null;
             return past.table.releases[span.since orelse return null];
         }
         return null;

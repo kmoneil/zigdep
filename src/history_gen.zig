@@ -373,11 +373,16 @@ fn spansOf(arena: Allocator, releases: []const Release, path: []const u8) Alloca
 
 /// Takes into `span` what release `i` marks of its path: a deprecation's
 /// word is the newest, a compile error left in its place keeps what the
-/// deprecation said when it says nothing itself.
+/// deprecation said when it says nothing itself, and a release that no
+/// longer marks a deprecated path took the deprecation back. Marked again
+/// after that, it is a deprecation of its own.
 fn take(span: *history.Span, mark: Mark, i: u8) void {
-    switch (mark.class orelse return) {
+    switch (mark.class orelse .foreign) {
         .deprecated => {
-            if (span.since == null) span.since = i;
+            if (span.since == null or span.ended != null) {
+                span.since = i;
+                span.ended = null;
+            }
             span.replacement = mark.replacement;
             span.reason = mark.reason;
             span.removal = mark.removal;
@@ -387,7 +392,10 @@ fn take(span: *history.Span, mark: Mark, i: u8) void {
             span.replacement = span.replacement orelse mark.replacement;
             span.reason = span.reason orelse mark.reason;
         },
-        .usage, .foreign => {},
+        .foreign => if (span.since != null and span.ended == null and span.compile_error == null) {
+            span.ended = i;
+        },
+        .usage => {},
     }
 }
 
@@ -404,15 +412,27 @@ test "fold: spans, the first release to deprecate, what the last said, and nothi
         try release.paths.put(arena, "std.mem.same", .{});
         if (i < 3) try release.paths.put(arena, "std.mem.split", if (i == 0) .{} else .{ .class = .deprecated, .replacement = if (i == 1) "splitSeq" else "std.mem.splitSequence" });
         if (i != 1) try release.paths.put(arena, "std.mem.back", .{});
+        // Marked in 0.12.0, taken back in 0.13.0, marked again in 0.14.0.
+        try release.paths.put(arena, "std.mem.took", if (i == 1 or i == 3) .{ .class = .deprecated, .replacement = "took2" } else .{});
     }
     try releases[0].reexports.append(arena, "std.os");
     try releases[0].reexports.append(arena, "std.os");
     const table = try fold(arena, &releases);
-    try std.testing.expectEqual(2, table.entries.len);
+    try std.testing.expectEqual(3, table.entries.len);
     try std.testing.expectEqualStrings("std.mem.back", table.entries[0].path);
     try std.testing.expectEqualDeep(&[_]history.Span{ .{ .first = 0, .last = 0 }, .{ .first = 2, .last = 3 } }, table.entries[0].spans);
     const split = table.entries[1];
     try std.testing.expectEqualStrings("std.mem.split", split.path);
     try std.testing.expectEqualDeep(&[_]history.Span{.{ .first = 0, .last = 2, .since = 1, .class = .deprecated, .replacement = "std.mem.splitSequence" }}, split.spans);
+    // Taken back, then marked anew: a deprecation of its own from 0.14.0.
+    try std.testing.expectEqualDeep(&[_]history.Span{.{ .first = 0, .last = 3, .since = 3, .class = .deprecated, .replacement = "took2" }}, table.entries[2].spans);
+    // Taken back, and not marked again.
+    var taken: history.Span = .{ .first = 0, .last = 0 };
+    take(&taken, .{ .class = .deprecated, .replacement = "took2" }, 1);
+    take(&taken, .{}, 2);
+    take(&taken, .{}, 3);
+    try std.testing.expectEqual(1, taken.since.?);
+    try std.testing.expectEqual(2, taken.ended.?);
+    try std.testing.expectEqualStrings("took2", taken.replacement.?);
     try std.testing.expectEqual(1, table.reexports.len);
 }

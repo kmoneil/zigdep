@@ -139,7 +139,9 @@ if it is gone or not there: `zigdep list std.io` says it was gone in
 `zigdep explain` exits 1 if a name it was given is deprecated, gone or not
 there, and 0 if every one is a name to write. For a std path, `history:`
 says which releases from 0.11.0 had it, from when they marked it
-deprecated and what they said to use, and the release it was gone from:
+deprecated and what they said to use, the release that took the mark back
+where one did (`std.mem.containsAtLeastScalar`, deprecated in 0.16.0
+only), and the release it was gone from:
 read from the std of every release when zigdep was built, so it answers
 for a name the Zig in use no longer has. Where a name went with no word
 from std of what replaced it (`std.io.getStdOut`, `std.fs.cwd`), what the

@@ -120,7 +120,8 @@ pub const World = struct {
         const compile_error = if (span.compile_error) |first| first <= target else false;
         const holds = switch (class) {
             .tombstone => compile_error,
-            .deprecated => !compile_error and if (span.since) |since| since <= target else false,
+            // From `since`, and up to `ended` where std took it back.
+            .deprecated => !compile_error and if (span.since) |since| since <= target and target < (span.ended orelse std.math.maxInt(u8)) else false,
             else => false,
         };
         if (!holds) return null;
