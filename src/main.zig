@@ -439,6 +439,14 @@ fn mend(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, path: []const 
     };
     for (std.enums.values(report.Finding.Left)) |left| mended.left.getPtr(left).* += fixed.left.get(left);
     const rewritten = fixed.source orelse return source;
+    // Written over, a link would become a file holding the rewrite, and
+    // what it points to would be left as it was. A dry run says the same,
+    // so that it shows what a run would do.
+    if (try isSymlink(io, path)) {
+        std.debug.print("zigdep: {s}: a symlink, so not rewritten: --fix rewrites regular files only, so name the file it points to\n", .{path});
+        mended.failed = true;
+        return source;
+    }
     if (run.dry_run) {
         try fix.writeDiff(arena, out, path, source, rewritten);
     } else replaceFile(io, path, rewritten) catch |err| switch (err) {
@@ -454,6 +462,16 @@ fn mend(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, path: []const 
     if (run.dry_run) return source;
     only.changed = fixed.changed;
     return rewritten;
+}
+
+/// Whether `path` is a symlink itself, rather than what it points to.
+fn isSymlink(io: Io, path: []const u8) Io.Cancelable!bool {
+    const stat = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        // The write that follows says what is wrong with the path.
+        else => return false,
+    };
+    return stat.kind == .sym_link;
 }
 
 /// Writes `text` over the file at `path`, whole or not at all: to a file
@@ -1327,6 +1345,43 @@ test "--fix rewrites the renames and reports what is left; --dry-run shows the d
     defer narrowed.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, narrowed.term);
     try std.testing.expectEqualStrings("zigdep: rewrote 0 uses in 0 files\n", narrowed.stderr);
+}
+
+test "--fix leaves a symlink as it is, says why, and exits 2" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source =
+        \\const std = @import("std");
+        \\const at = std.mem.indexOfScalar;
+        \\
+    ;
+    try tmp.dir.createDirPath(io, "real");
+    try tmp.dir.writeFile(io, .{ .sub_path = "real/a.zig", .data = source });
+    try tmp.dir.symLink(io, "real/a.zig", "link.zig", .{});
+    const refused = "zigdep: link.zig: a symlink, so not rewritten: --fix rewrites regular files only, so name the file it points to\n";
+
+    // A dry run says what a run would do.
+    for ([_][]const []const u8{ &.{ "--fix", "--dry-run", "link.zig" }, &.{ "--fix", "link.zig" } }) |args| {
+        const ran = try runIn(gpa, io, tmp.dir, args);
+        defer ran.deinit(gpa);
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, ran.term);
+        try std.testing.expect(std.mem.startsWith(u8, ran.stderr, refused));
+    }
+    const link = try tmp.dir.statFile(io, "link.zig", .{ .follow_symlinks = false });
+    try std.testing.expectEqual(.sym_link, link.kind);
+    const kept = try tmp.dir.readFileAlloc(io, "real/a.zig", gpa, .limited(1 << 16));
+    defer gpa.free(kept);
+    try std.testing.expectEqualStrings(source, kept);
+
+    // What it points to, named, is rewritten.
+    const real = try runIn(gpa, io, tmp.dir, &.{ "--fix", "real/a.zig" });
+    defer real.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, real.term);
+    const fixed = try tmp.dir.readFileAlloc(io, "real/a.zig", gpa, .limited(1 << 16));
+    defer gpa.free(fixed);
+    try std.testing.expectEqualStrings("const std = @import(\"std\");\nconst at = std.mem.findScalar;\n", fixed);
 }
 
 test "a baseline: --update-baseline writes it, --check passes over what it holds and fails on more" {
