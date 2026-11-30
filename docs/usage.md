@@ -35,7 +35,10 @@ Left for a person:
 - a use under an allow comment.
 
 A file is written whole or not at all, and only if what it becomes still
-parses and has nothing left that `--fix` would rewrite. A new name is
+parses and has nothing left that `--fix` would rewrite. A symlink is not
+rewritten, as writing it would replace the link with a file and leave
+what it points to as it was: zigdep says so and exits 2, and the file it
+points to, named, is rewritten. A new name is
 seldom the old one's length, so run `zig fmt` after: a line it had set in
 columns may need setting again.
 
