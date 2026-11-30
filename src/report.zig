@@ -115,16 +115,42 @@ pub const Finding = struct {
 };
 
 /// Where byte `offset` of `source` is, counted as `Ast.tokenLocation`
-/// counts: lines and columns from 0, a column a byte.
+/// counts: lines and columns from 0, a column a byte. It counts the lines
+/// from the start: for each of a file's findings, `Locator`.
 pub fn location(source: []const u8, offset: usize) Ast.Location {
-    const line_start = if (std.mem.findScalarLast(u8, source[0..offset], '\n')) |i| i + 1 else 0;
-    return .{
-        .line = std.mem.count(u8, source[0..line_start], "\n"),
-        .column = offset - line_start,
-        .line_start = line_start,
-        .line_end = std.mem.findScalarPos(u8, source, offset, '\n') orelse source.len,
-    };
+    var from_start: Locator = .{ .source = source };
+    return from_start.at(offset);
 }
+
+/// Where the line byte `offset` of `source` is on starts: a scan back
+/// over that line alone.
+pub fn lineStart(source: []const u8, offset: usize) usize {
+    return if (std.mem.findScalarLast(u8, source[0..offset], '\n')) |i| i + 1 else 0;
+}
+
+/// `location` for offsets asked in order, as a file's findings are
+/// written: it counts only the lines between one and the next, so they
+/// cost the file once rather than once each.
+pub const Locator = struct {
+    source: []const u8,
+    /// The last offset asked about, and its line.
+    offset: usize = 0,
+    line: usize = 0,
+
+    pub fn at(l: *Locator, offset: usize) Ast.Location {
+        // Asked out of order: from the start again.
+        if (offset < l.offset) l.* = .{ .source = l.source };
+        l.line += std.mem.countScalar(u8, l.source[l.offset..offset], '\n');
+        l.offset = offset;
+        const line_start = lineStart(l.source, offset);
+        return .{
+            .line = l.line,
+            .column = offset - line_start,
+            .line_start = line_start,
+            .line_end = std.mem.findScalarPos(u8, l.source, offset, '\n') orelse l.source.len,
+        };
+    }
+};
 
 /// `loc` is where `finding.offset` is, from `location`.
 pub fn write(w: *Writer, path: []const u8, loc: Ast.Location, finding: Finding) Writer.Error!void {
@@ -430,4 +456,11 @@ test "location: counted as Ast.tokenLocation counts" {
         const token: Ast.TokenIndex = @intCast(i);
         try std.testing.expectEqual(tree.tokenLocation(0, token), location(source, tree.tokenStart(token)));
     }
+    // A Locator asked in order, then out of it, says the same.
+    var locator: Locator = .{ .source = source };
+    for (0..tree.tokens.len) |i| {
+        const token: Ast.TokenIndex = @intCast(i);
+        try std.testing.expectEqual(tree.tokenLocation(0, token), locator.at(tree.tokenStart(token)));
+    }
+    try std.testing.expectEqual(tree.tokenLocation(0, 2), locator.at(tree.tokenStart(2)));
 }

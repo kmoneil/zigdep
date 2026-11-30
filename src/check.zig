@@ -112,7 +112,9 @@ pub fn checkSource(gpa: Allocator, path: []const u8, source: [:0]const u8, world
         if (only.takes(finding)) try taken.append(arena, finding);
     }
     const kept = try narrow(arena, path, source, only, taken.items);
-    for (kept) |finding| try out.finding(path, report.location(source, finding.offset), finding);
+    // In source order, so each line is counted once.
+    var locator: report.Locator = .{ .source = source };
+    for (kept) |finding| try out.finding(path, locator.at(finding.offset), finding);
     return kept.len;
 }
 
@@ -247,7 +249,7 @@ fn keep(arena: Allocator, source: []const u8, all: []const Finding) Allocator.Er
 /// The `//` of the allow comment that covers `finding`, if one does.
 fn covered(source: []const u8, finding: Finding) ?usize {
     const rule = finding.rule() orelse return null;
-    return allow.covering(source, report.location(source, finding.offset).line_start, rule);
+    return allow.covering(source, report.lineStart(source, finding.offset), rule);
 }
 
 fn before(_: void, a: Finding, b: Finding) bool {
