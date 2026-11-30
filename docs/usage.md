@@ -88,9 +88,12 @@ zigdep: src/text.zig: 2 uses of std.mem.indexOfScalar, and deprecated.baseline h
   from nothing.
 - It is read from the current directory and holds each file by its path
   from there, however it was named (`/home/me/proj/src/a.zig`, or
-  `../proj/src/a.zig` from `proj`, is `src/a.zig`). A file outside the
-  current directory cannot be held: an update that would hold one says
-  which, and writes nothing.
+  `../proj/src/a.zig` from `proj`, is `src/a.zig`), with `/` on every
+  system: a baseline written on Windows is read on Linux and macOS, and
+  the other way. (zigdep 0.2.0 and earlier, built on Windows, wrote
+  `src\a.zig`; read there, such a line is held as `src/a.zig`.) A file
+  outside the current directory cannot be held: an update that would
+  hold one says which, and writes nothing.
 
 Commit the file: its diff is the debt going down.
 

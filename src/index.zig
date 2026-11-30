@@ -26,6 +26,7 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
 const mend = @import("mend.zig");
+const slash = @import("slash.zig");
 
 /// A file of the index, by the order it was read in.
 pub const FileId = enum(u32) { _ };
@@ -542,7 +543,7 @@ pub const Index = struct {
         if (in.borrowed and !in.in_project) return null;
         const arena = index.arena_state.allocator();
         const from = in.path;
-        const path = try Io.Dir.path.resolveAlloc(arena, &.{ Io.Dir.path.dirname(from) orelse ".", name });
+        const path = try slash.resolve(arena, &.{ Io.Dir.path.dirname(from) orelse ".", name });
         const id = (if (in.in_project) try index.projectFile(path) else try index.file(path)) orelse return null;
         return index.files.items[@backingInt(id)].root;
     }
@@ -1000,17 +1001,17 @@ test "resolve: through an import, to an alias" {
     try expectResolves(&index, root, "mem.indexOf", "mem@std.zig indexOf@mem.zig");
     try expectResolves(&index, root, "mem.find", "mem@std.zig find@mem.zig");
     // A file that is a struct, and a member of it.
-    try expectResolves(&index, root, "mem.Allocator.print", "mem@std.zig Allocator@mem.zig print@mem" ++ Io.Dir.path.sep_str ++ "Allocator.zig");
-    try expectResolves(&index, root, "mem.Allocator.ptr", "mem@std.zig Allocator@mem.zig ptr@mem" ++ Io.Dir.path.sep_str ++ "Allocator.zig");
+    try expectResolves(&index, root, "mem.Allocator.print", "mem@std.zig Allocator@mem.zig print@mem/Allocator.zig");
+    try expectResolves(&index, root, "mem.Allocator.ptr", "mem@std.zig Allocator@mem.zig ptr@mem/Allocator.zig");
 }
 
 test "resolve: each name is the declaration written, not what an alias leads to" {
     var index, const root = try testIndex();
     defer index.deinit();
     // `fs.path` is declared in fs.zig, and deprecated there.
-    try expectResolves(&index, root, "fs.path.resolve", "fs@std.zig path@fs.zig resolve@fs" ++ Io.Dir.path.sep_str ++ "path.zig");
+    try expectResolves(&index, root, "fs.path.resolve", "fs@std.zig path@fs.zig resolve@fs/path.zig");
     // `Io.Dir.path` is an alias of it, declared in Io.zig, and is not.
-    try expectResolves(&index, root, "Io.Dir.path.resolve", "Io@std.zig Dir@Io.zig path@Io.zig resolve@fs" ++ Io.Dir.path.sep_str ++ "path.zig");
+    try expectResolves(&index, root, "Io.Dir.path.resolve", "Io@std.zig Dir@Io.zig path@Io.zig resolve@fs/path.zig");
     // Two aliases in a row.
     try expectResolves(&index, root, "builtin.OptimizeMode.safe", "builtin@std.zig OptimizeMode@lang.zig safe@lang.zig");
 }
@@ -1126,23 +1127,21 @@ test "the real std: the paths the rules will ask about resolve" {
     var index, const root, var dir = try realStd(arena_state.allocator());
     defer dir.close(std.testing.io);
     defer index.deinit();
-    const sep = Io.Dir.path.sep_str;
-
     try expectResolves(&index, root, "mem.indexOf", "mem@std.zig indexOf@mem.zig");
     var found: [3]DeclId = undefined;
     try std.testing.expectEqual(2, try index.resolve(root, &.{ "mem", "indexOf" }, true, &found));
     try std.testing.expectEqualStrings("find", index.decl((try index.aliasOf(found[1])).?).name);
 
     // Each passes through two declarations std marks deprecated.
-    try expectResolves(&index, root, "fs.path.resolve", "fs@std.zig path@fs.zig resolve@fs" ++ sep ++ "path.zig");
+    try expectResolves(&index, root, "fs.path.resolve", "fs@std.zig path@fs.zig resolve@fs/path.zig");
     try expectResolves(&index, root, "builtin.OptimizeMode", "builtin@std.zig OptimizeMode@lang.zig");
     // The same file by the name that is not deprecated.
-    try expectResolves(&index, root, "Io.Dir.path.resolve", "Io@std.zig Dir@Io.zig path@Io" ++ sep ++ "Dir.zig resolve@fs" ++ sep ++ "path.zig");
+    try expectResolves(&index, root, "Io.Dir.path.resolve", "Io@std.zig Dir@Io.zig path@Io/Dir.zig resolve@fs/path.zig");
 
     // A generic container's members, through the function and its alias.
     try expectResolves(&index, root, "ArrayList.getLastOrNull", "ArrayList@std.zig getLastOrNull@array_list.zig");
     try expectResolves(&index, root, "ArrayListUnmanaged.empty", "ArrayListUnmanaged@std.zig empty@array_list.zig");
-    try expectResolves(&index, root, "Build.Step.Run.addOutputFileArg", "Build@std.zig Step@Build.zig Run@Build" ++ sep ++ "Step.zig addOutputFileArg@Build" ++ sep ++ "Step" ++ sep ++ "Run.zig");
+    try expectResolves(&index, root, "Build.Step.Run.addOutputFileArg", "Build@std.zig Step@Build.zig Run@Build/Step.zig addOutputFileArg@Build/Step/Run.zig");
     try expectResolves(&index, root, "fmt.allocPrint", "fmt@std.zig allocPrint@fmt.zig");
     try expectResolves(&index, root, "lang.Optimize.ReleaseSafe", "lang@std.zig Optimize@lang.zig ReleaseSafe@lang.zig");
     try std.testing.expectEqual(2, try index.resolve(root, &.{ "meta", "fields" }, true, &found));

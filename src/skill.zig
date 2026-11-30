@@ -14,6 +14,8 @@ const Ast = std.zig.Ast;
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 
+const slash = @import("slash.zig");
+
 /// The whole guide, frontmatter first: `zigdep skill --all` prints it.
 pub const text = @embedFile("skill.md");
 
@@ -94,11 +96,11 @@ pub fn names(arena: Allocator) Allocator.Error![]const u8 {
 }
 
 /// Writes the stub to `dir/zigdep/SKILL.md`, making the directories, and
-/// returns the path written.
+/// returns the path written, with `/`.
 pub fn install(arena: Allocator, io: Io, dir: []const u8) ![]const u8 {
-    const sub = try Io.Dir.path.join(arena, &.{ dir, "zigdep" });
+    const sub = try slash.join(arena, &.{ dir, "zigdep" });
     try Io.Dir.cwd().createDirPath(io, sub);
-    const path = try Io.Dir.path.join(arena, &.{ sub, "SKILL.md" });
+    const path = try slash.join(arena, &.{ sub, "SKILL.md" });
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = stub });
     return path;
 }
@@ -161,7 +163,7 @@ test "install writes a stub that says when to load the skill and hands over to t
     defer tmp.cleanup();
     const dir = try Io.Dir.path.join(arena, &.{ ".zig-cache", "tmp", &tmp.sub_path, "skills" });
     const path = try install(arena, io, dir);
-    try std.testing.expect(std.mem.endsWith(u8, path, Io.Dir.path.sep_str ++ "zigdep" ++ Io.Dir.path.sep_str ++ "SKILL.md"));
+    try std.testing.expect(std.mem.endsWith(u8, path, "/zigdep/SKILL.md"));
     const written = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 16));
     try std.testing.expectEqualStrings(stub, written);
     try std.testing.expect(std.mem.startsWith(u8, written, "---\nname: zigdep\ndescription: "));

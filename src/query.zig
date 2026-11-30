@@ -247,7 +247,7 @@ const Answer = struct {
         if (deprecation.marker.removal) |removal| try a.w.print("  removal: to be removed {t} {s}\n", .{ removal.when, removal.version });
         if (index.isGiven(member)) {
             try a.w.writeAll("  declared: in the `builtin` module the compiler writes\n");
-        } else try a.w.print("  declared: {s}{c}{s}:{d}\n", .{ a.zig.std_dir, std.Io.Dir.path.sep, index.fileOf(member).path, index.line(member) });
+        } else try a.w.print("  declared: {s}/{s}:{d}\n", .{ a.zig.std_dir, index.fileOf(member).path, index.line(member) });
         try a.w.writeAll("  doc:\n");
         var lines = std.mem.splitScalar(u8, try index.doc(a.arena, member), '\n');
         while (lines.next()) |line| {

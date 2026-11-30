@@ -37,6 +37,7 @@ const test_options = @import("test_options");
 const check = @import("check.zig");
 const Index = @import("index.zig").Index;
 const report = @import("report.zig");
+const slash = @import("slash.zig");
 const World = @import("world.zig").World;
 const zig_env = @import("zig_env.zig");
 
@@ -52,7 +53,7 @@ const Kind = enum {
     fix,
 
     fn of(path: []const u8) ?Kind {
-        const end = std.mem.findAny(u8, path, "/\\") orelse return null;
+        const end = std.mem.findScalar(u8, path, '/') orelse return null;
         return std.meta.stringToEnum(Kind, path[0..end]);
     }
 };
@@ -70,7 +71,7 @@ test "every case under test/cases" {
     defer walker.deinit();
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
-        try paths.append(arena, try arena.dupe(u8, entry.path));
+        try paths.append(arena, try slash.dupe(arena, entry.path));
     }
     std.mem.sort([]const u8, paths.items, {}, lessThan);
     try std.testing.expect(paths.items.len > 0);
@@ -87,7 +88,7 @@ test "every case under test/cases" {
     const compiles = try arena.alloc(Compile, paths.items.len);
     for (paths.items, compiles) |path, *compile| {
         const source = try dir.readFileAllocOptions(io, path, arena, .limited(1 << 20), .of(u8), 0);
-        compile.* = .{ .path = try Io.Dir.path.join(arena, &.{ cases_dir, path }) };
+        compile.* = .{ .path = try slash.join(arena, &.{ cases_dir, path }) };
         const expected = try reportsAsExpected(arena, path, source, &world) orelse {
             failed += 1;
             continue;
@@ -146,7 +147,7 @@ fn reportsAsExpected(arena: Allocator, path: []const u8, source: [:0]const u8, w
     // `-Dupdate`: only a case whose findings moved or changed their words,
     // not one that gained or lost them all.
     if (test_options.update and expected.len > 0 and out.written().len > 0) {
-        const full_path = try Io.Dir.path.join(arena, &.{ cases_dir, path });
+        const full_path = try slash.join(arena, &.{ cases_dir, path });
         try Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = full_path, .data = try rewriteCase(arena, source, out.written()) });
         std.debug.print("{s}: -Dupdate rewrote the expected findings to:\n{s}\n", .{ full_path, out.written() });
         return out.written();
@@ -225,7 +226,8 @@ fn unanalysed(arena: Allocator, tree: *const Ast) Allocator.Error!?[]const u8 {
 
 /// Why what the compiler made of a case is not what its kind asks, or
 /// null when it is. `expected` is the case's report lines, `stderr` what
-/// the compiler printed, and `path` the case as the compiler was given it.
+/// the compiler printed, and `path` the case as the compiler was given it,
+/// with `/`.
 fn compilerDisagrees(arena: Allocator, kind: Kind, expected: []const u8, path: []const u8, compiled: bool, stderr: []const u8) Allocator.Error!?[]const u8 {
     switch (kind) {
         .deprecated, .fix => {
@@ -234,6 +236,8 @@ fn compilerDisagrees(arena: Allocator, kind: Kind, expected: []const u8, path: [
         },
         .removed => {
             if (compiled) return "the Zig compiler accepts it, so nothing it uses is gone: it is no removed/ case";
+            // On Windows the compiler writes the path with `\`.
+            const said = try slash.dupe(arena, stderr);
             var lines = std.mem.splitScalar(u8, expected, '\n');
             var any = false;
             while (lines.next()) |line| {
@@ -242,7 +246,7 @@ fn compilerDisagrees(arena: Allocator, kind: Kind, expected: []const u8, path: [
                 // `:14:12: error: ...`: the compiler's error for it starts `path:14:`.
                 const line_end = std.mem.findScalarPos(u8, line, 1, ':').?;
                 const at = try arena.print("{s}{s}:", .{ path, line[0..line_end] });
-                if (std.mem.find(u8, stderr, at) != null) continue;
+                if (std.mem.find(u8, said, at) != null) continue;
                 return try arena.print("the Zig compiler has no error on line {s}, where a removed name is expected: it says\n{s}", .{ line[1..line_end], stderr });
             }
             // Syntax that is gone does not parse, and its hint says what it
@@ -383,7 +387,6 @@ test "expectations: compile expects nothing, and a missing header is an error" {
 
 test "Kind.of: the directory a case is in" {
     try std.testing.expectEqual(.deprecated, Kind.of("deprecated/alias.zig"));
-    try std.testing.expectEqual(.removed, Kind.of("removed\\io.zig"));
     try std.testing.expectEqual(.removed, Kind.of("removed/std/io.zig"));
     try std.testing.expectEqual(null, Kind.of("other/a.zig"));
     try std.testing.expectEqual(null, Kind.of("a.zig"));
