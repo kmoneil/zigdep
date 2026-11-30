@@ -85,7 +85,7 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           use-cache: false
-      # The six targets and their names are build.zig's release_targets, the
+      # The targets and their names are build.zig's release_targets, the
       # same list ci.yml builds on every change.
       - name: zig build release
         run: zig build release

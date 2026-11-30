@@ -11,14 +11,13 @@ comptime {
 }
 
 /// What a GitHub release carries: one binary per platform the tests run on,
-/// named as kmoneil's other tools name theirs.
+/// named as kmoneil's other tools name theirs. Windows is not yet one of
+/// them: its paths mix `\` and `/` (t39).
 const release_targets = [_]struct { query: std.Target.Query, name: []const u8 }{
     .{ .query = .{ .cpu_arch = .x86_64, .os_tag = .linux }, .name = "zigdep-linux-amd64" },
     .{ .query = .{ .cpu_arch = .aarch64, .os_tag = .linux }, .name = "zigdep-linux-arm64" },
     .{ .query = .{ .cpu_arch = .x86_64, .os_tag = .macos }, .name = "zigdep-darwin-amd64" },
     .{ .query = .{ .cpu_arch = .aarch64, .os_tag = .macos }, .name = "zigdep-darwin-arm64" },
-    .{ .query = .{ .cpu_arch = .x86_64, .os_tag = .windows }, .name = "zigdep-windows-amd64.exe" },
-    .{ .query = .{ .cpu_arch = .aarch64, .os_tag = .windows }, .name = "zigdep-windows-arm64.exe" },
 };
 
 pub fn build(b: *std.Build) void {

@@ -33,10 +33,10 @@ to report.
 | In your `zig build` | as a package, with nothing installed: [docs/ci.md](docs/ci.md) |
 
 Homebrew moves to each release by itself, after checking every file's
-build provenance. Each release carries a binary for Linux, macOS and
-Windows on x86-64 and arm64, named
-`zigdep-<linux|darwin|windows>-<amd64|arm64>` (`.exe` on Windows), with
-`SHA256SUMS` and a build-provenance attestation for every file.
+build provenance. Each release carries a binary for Linux and macOS on
+x86-64 and arm64, named `zigdep-<linux|darwin>-<amd64|arm64>`, with
+`SHA256SUMS` and a build-provenance attestation for every file. Windows
+is not supported yet.
 
 <details>
 <summary>Verify a download</summary>
