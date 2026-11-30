@@ -20,6 +20,9 @@ pub const Found = struct {
         environment,
         /// `zig env`.
         zig,
+        /// No zig was found and none named: a check is judged against a
+        /// release of the history alone, with no std to read.
+        none,
     };
 };
 

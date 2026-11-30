@@ -128,6 +128,17 @@ run says on stderr which release it judged against, as `--summary` and
 JSON's `zig` do. A release the history lacks is exit 2, naming those it
 has.
 
+With no zig on the PATH and none named (a CI job that only lints, a
+hook in a container), a check is judged against the release `--zig`
+names, or else the one `build.zig.zon`'s `minimum_zig_version` names, by
+the history alone, and says so. With no std to read, only std names
+written out in full are seen (`std.mem.indexOf`, not `mem.indexOf`
+through a local alias, nor a method through a typed value), and nothing
+of `builtin` or the builtin functions: on the author's projects that kept
+72% to 99% of the findings, and reported none the full run did not; on
+code heavy with `builtin.os` far fewer. `--fix` and `--update-baseline`
+want the zig.
+
 A std newer than every release the history has (a master build, its
 version asked of its zig) is judged as it is, and a name the newest release had that it lacks is
 `removed after` that release.

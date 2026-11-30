@@ -49,7 +49,9 @@ const usage =
     \\
     \\What is deprecated is read from the standard library of the Zig in use:
     \\the one the zig on the PATH says it has (zig env), unless ZIG_LIB_DIR or
-    \\an option names another.
+    \\an option names another. With no zig at all, a check is judged by the
+    \\history zigdep embeds alone, against --zig's release or the one
+    \\build.zig.zon's minimum_zig_version names, and sees fewer names.
     \\
     \\  --exclude <path>      Skip this file or directory, named as zigdep
     \\                        prints paths: relative to the current directory.
@@ -142,17 +144,11 @@ pub fn main(init: std.process.Init) !u8 {
         .lib_dir = from.zig_lib_dir,
         .environment_lib_dir = init.environ_map.get("ZIG_LIB_DIR"),
         .zig_exe = from.zig_exe,
-    }) orelse return 2;
+    }, command == .run) orelse return 2;
     const std_path = found.std_dir;
-    var std_dir = cwd.openDir(io, std_path, .{}) catch |err| switch (err) {
-        error.Canceled => |e| return e,
-        else => {
-            std.debug.print("zigdep: {s}: {t}\n", .{ std_path, err });
-            return 2;
-        },
-    };
-    defer std_dir.close(io);
-    var index: Index = .init(gpa, .{ .dir = .{ .io = io, .dir = std_dir } });
+    const source = try stdSource(io, found) orelse return 2;
+    defer if (source == .dir) source.dir.dir.close(io);
+    var index: Index = .init(gpa, source);
     defer index.deinit();
     // What a checked file imports by path is read from where it is.
     index.project = .{ .io = io, .dir = cwd };
@@ -175,7 +171,7 @@ pub fn main(init: std.process.Init) !u8 {
         },
         else => unreachable,
     };
-    if (!try judge(arena, &world, run, found)) return 2;
+    if (!try judge(arena, io, &world, run, found)) return 2;
     if (try checkFiles(gpa, io, listed.targets, &world, run, found, out)) unreadable = true;
     return if (unreadable) 2 else @intFromBool(world.reported > 0);
 }
@@ -541,7 +537,9 @@ fn summarize(checked: usize, since: ?[]const u8, world: *const World, found: zig
 /// read, and before it the release `--zig` names.
 fn writeAgainst(world: *const World, found: zig_env.Found) void {
     if (world.target) |target| {
-        std.debug.print("Zig {s} as zigdep's history has it, reading the std of ", .{world.past.?.found.?.table.releases[target]});
+        const release = world.past.?.found.?.table.releases[target];
+        if (found.how == .none) return std.debug.print("Zig {s} as zigdep's history has it, with no zig found and no standard library read", .{release});
+        std.debug.print("Zig {s} as zigdep's history has it, reading the std of ", .{release});
     }
     if (found.version) |version| {
         std.debug.print("Zig {s} ({s})", .{ version, found.std_dir });
@@ -551,8 +549,16 @@ fn writeAgainst(world: *const World, found: zig_env.Found) void {
 /// With `--zig`, sets `world` to judge against that release of the history
 /// this zigdep embeds, and says so unless `--summary` will. False, having
 /// said which releases it has, when it has no such one.
-fn judge(arena: std.mem.Allocator, world: *World, run: Run, found: zig_env.Found) !bool {
-    const version = run.zig orelse return true;
+fn judge(arena: std.mem.Allocator, io: Io, world: *World, run: Run, found: zig_env.Found) !bool {
+    if (found.how == .none and (run.fix or run.update_baseline)) {
+        std.debug.print("zigdep: no zig found: --fix and --update-baseline go with the Zig the code is built with\n", .{});
+        return false;
+    }
+    const from_zon = run.zig == null and found.how == .none;
+    const version = run.zig orelse if (!from_zon) return true else try zonVersion(arena, io) orelse {
+        std.debug.print("zigdep: no zig to ask where its standard library is, and no release to judge against: put zig on the PATH, name one with --zig-exe or its lib directory with --zig-lib-dir, or name a release with --zig (or run where build.zig.zon has a minimum_zig_version) to judge by zigdep's history alone\n", .{});
+        return false;
+    };
     const table = history.load(arena) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         error.NotAHistory => {
@@ -560,20 +566,49 @@ fn judge(arena: std.mem.Allocator, world: *World, run: Run, found: zig_env.Found
             return false;
         },
     };
-    const release = history.releaseNamed(table, version) orelse {
-        std.debug.print("zigdep: --zig {s}: the history this zigdep embeds has no such release. It has ", .{version});
-        for (table.releases, 0..) |name, i| std.debug.print("{s}{s}", .{ if (i == 0) "" else ", ", name });
-        std.debug.print(". For any other Zig, name its standard library with --zig-lib-dir.\n", .{});
-        return false;
-    };
+    const release = releaseFor(table, version, from_zon) orelse return false;
     world.judgeAgainst(table, release);
     // Not the Zig that will build the code, so said every run.
-    if (!run.summary) {
-        std.debug.print("zigdep: judging against ", .{});
-        writeAgainst(world, found);
-        std.debug.print("\n", .{});
-    }
+    if (!run.summary) sayJudged(world, found, from_zon);
     return true;
+}
+
+/// The release of `table` that `version` names, where a zon's may be a
+/// dev build of it. Null, having said which it has, when it has none.
+fn releaseFor(table: history.Table, version: []const u8, from_zon: bool) ?u8 {
+    if (history.releaseNamed(table, version)) |release| return release;
+    if (from_zon) if (history.releaseOf(table, check.parseVersion(version))) |release| return release;
+    std.debug.print("zigdep: {s} {s}: the history this zigdep embeds has no such release. It has ", .{ if (from_zon) "build.zig.zon's minimum_zig_version" else "--zig", version });
+    for (table.releases, 0..) |name, i| std.debug.print("{s}{s}", .{ if (i == 0) "" else ", ", name });
+    std.debug.print(". For any other Zig, name its standard library with --zig-lib-dir.\n", .{});
+    return null;
+}
+
+/// The line that says what the run is judged against, when `--summary`
+/// does not.
+fn sayJudged(world: *const World, found: zig_env.Found, from_zon: bool) void {
+    if (found.how == .none) {
+        std.debug.print("zigdep: no zig found, so judging against Zig {s}{s} as zigdep's history has it, with no standard library: only std names written out in full are checked, and nothing of `builtin`\n", .{
+            world.past.?.found.?.table.releases[world.target.?], if (from_zon) " (build.zig.zon's minimum_zig_version)" else "",
+        });
+        return;
+    }
+    std.debug.print("zigdep: judging against ", .{});
+    writeAgainst(world, found);
+    std.debug.print("\n", .{});
+}
+
+/// The `minimum_zig_version` of the build.zig.zon in the current
+/// directory, if there is one that has it.
+fn zonVersion(arena: std.mem.Allocator, io: Io) !?[]const u8 {
+    const text = Io.Dir.cwd().readFileAlloc(io, "build.zig.zon", arena, .limited(1 << 20)) catch |err| switch (err) {
+        error.OutOfMemory, error.Canceled => |e| return e,
+        else => return null,
+    };
+    const at = std.mem.find(u8, text, ".minimum_zig_version") orelse return null;
+    const open = std.mem.findScalarPos(u8, text, at, '"') orelse return null;
+    const close = std.mem.findScalarPos(u8, text, open + 1, '"') orelse return null;
+    return text[open + 1 .. close];
 }
 
 /// The Zig release the code is judged against, for JSON: `--zig`'s, or
@@ -583,11 +618,28 @@ fn judgedName(world: *const World, found: zig_env.Found) ?[]const u8 {
     return world.past.?.found.?.table.releases[target];
 }
 
+/// The standard library to read: what `found` names, or with no zig found
+/// an empty one. Null, having said why, when the directory cannot be
+/// opened.
+fn stdSource(io: Io, found: zig_env.Found) !?@import("index.zig").Source {
+    if (found.how == .none) return .{ .memory = &.{.{ .path = "std.zig", .text = "" }} };
+    const dir = Io.Dir.cwd().openDir(io, found.std_dir, .{}) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        else => {
+            std.debug.print("zigdep: {s}: {t}\n", .{ found.std_dir, err });
+            return null;
+        },
+    };
+    return .{ .dir = .{ .io = io, .dir = dir } };
+}
+
 /// The directory of the standard library to read, or null, having said
-/// why, when there is none to be found.
-fn stdDir(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, options: zig_env.Options) !?zig_env.Found {
+/// why, when there is none to be found. A check with no zig found and none
+/// named gets none (`how == .none`), and is judged by the history alone.
+fn stdDir(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, options: zig_env.Options, checking: bool) !?zig_env.Found {
     return zig_env.find(gpa, arena, io, options) catch |err| switch (err) {
         error.ZigNotFound => {
+            if (checking and options.zig_exe == null) return .{ .std_dir = "", .version = null, .how = .none };
             std.debug.print("zigdep: no zig to ask where its standard library is ({s}): put zig on the PATH, name one with --zig-exe, or name its lib directory with --zig-lib-dir or ZIG_LIB_DIR\n", .{options.zig_exe orelse "zig"});
             return null;
         },
@@ -1956,4 +2008,51 @@ test "--zig: judged against a release of the history and said so; one it lacks i
     defer fixing.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, fixing.term);
     try std.testing.expect(std.mem.startsWith(u8, fixing.stderr, "zigdep: --zig judges against a release other than the standard library read"));
+}
+
+test "no zig found: judged against build.zig.zon's release by the history alone, and said so" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "empty");
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data =
+        \\const std = @import("std");
+        \\pub fn f(s: []const u8) usize {
+        \\    _ = std.mem.split(u8, s, ",");
+        \\    return std.mem.indexOf(u8, s, "x") orelse 0;
+        \\}
+        \\
+    });
+    var environment = try std.testing.environ.createMap(gpa);
+    defer environment.deinit();
+    // A PATH with no zig on it.
+    try environment.put("PATH", try tmp.dir.realPathFileAlloc(io, "empty", arena));
+    _ = environment.swapRemove("ZIG_LIB_DIR");
+
+    // No zon, no --zig: nothing to judge against.
+    const nothing = try runWith(gpa, io, tmp.dir, &.{"a.zig"}, &environment);
+    defer nothing.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, nothing.term);
+    try std.testing.expect(std.mem.startsWith(u8, nothing.stderr, "zigdep: no zig to ask where its standard library is, and no release to judge against"));
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "build.zig.zon", .data = ".{ .name = .x, .version = \"0.0.0\", .minimum_zig_version = \"0.16.0\", .paths = .{\"\"} }\n" });
+    const zon = try runWith(gpa, io, tmp.dir, &.{"a.zig"}, &environment);
+    defer zon.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, zon.term);
+    try std.testing.expectEqualStrings(
+        \\a.zig:3:13: removed: std.mem.split was removed in 0.15.1 (deprecated since 0.11.0), use std.mem.splitSequence
+        \\a.zig:4:16: deprecated: std.mem.indexOf, use std.mem.find
+        \\
+    , zon.stdout);
+    try std.testing.expectEqualStrings("zigdep: no zig found, so judging against Zig 0.16.0 (build.zig.zon's minimum_zig_version) as zigdep's history has it, with no standard library: only std names written out in full are checked, and nothing of `builtin`\n", zon.stderr);
+
+    // --zig names the release over the zon's.
+    const named = try runWith(gpa, io, tmp.dir, &.{ "--zig", "0.12.0", "--summary", "a.zig" }, &environment);
+    defer named.deinit(gpa);
+    try std.testing.expectEqualStrings("a.zig:3:13: deprecated: std.mem.split, use std.mem.splitSequence\n", named.stdout);
+    try std.testing.expectEqualStrings("zigdep: checked 1 file against Zig 0.12.0 as zigdep's history has it, with no zig found and no standard library read, 1 finding (deprecated 1)\n", named.stderr);
 }
