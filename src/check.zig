@@ -486,6 +486,66 @@ test "--zig: what a release of the history has, read with another std" {
     );
 }
 
+test "--zig: the overlay is the judged release's, not the std read's" {
+    const history_zig = @import("history.zig");
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text =
+        \\pub const array_hash_map = struct {
+        \\    pub fn Custom() type {
+        \\        return struct {
+        \\            pub const empty: @This() = .{};
+        \\        };
+        \\    }
+        \\};
+        \\
+    }} });
+    defer index.deinit();
+    const source = "const std = @import(\"std\");\nvar m = std.array_hash_map.Custom(){};\n";
+    const spans = [_]history_zig.Span{.{ .first = 0, .last = 1 }};
+    const table: history_zig.Table = .{ .releases = &.{ "0.11.0", "0.17.1" }, .entries = &.{
+        .{ .path = "std.array_hash_map.Custom", .spans = &spans },
+    } };
+    // The overlay deprecates `T{}` of it in 0.17: so in the std read, a
+    // 0.17.1, and not when judged against a 0.11.0.
+    for ([_]?u8{ null, 0 }) |target| {
+        var world = (try World.init(arena_state.allocator(), &index, null)).?;
+        world.zig_version = parseVersion("0.17.1");
+        if (target) |release| world.judgeAgainst(table, release);
+        var buffer: Writer.Allocating = .init(gpa);
+        defer buffer.deinit();
+        var out: report.Out = .init(&buffer.writer, .text);
+        _ = try checkSource(gpa, "a.zig", source, &world, .{}, &out);
+        try std.testing.expectEqualStrings(if (target == null)
+            "a.zig:2:9: deprecated: std.array_hash_map.Custom: default initialization is deprecated, use .empty\n"
+        else
+            "", buffer.written());
+    }
+}
+
+test "the overlay's usage: not where the std read lacks what it says to use" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    // A std from before `.empty`, named by its directory: no version.
+    var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text =
+        \\pub const array_hash_map = struct {
+        \\    pub fn Custom() type {
+        \\        return struct {};
+        \\    }
+        \\};
+        \\
+    }} });
+    defer index.deinit();
+    var world = (try World.init(arena_state.allocator(), &index, null)).?;
+    var buffer: Writer.Allocating = .init(gpa);
+    defer buffer.deinit();
+    var out: report.Out = .init(&buffer.writer, .text);
+    _ = try checkSource(gpa, "a.zig", "const std = @import(\"std\");\nvar m = std.array_hash_map.Custom(){};\n", &world, .{}, &out);
+    try std.testing.expectEqualStrings("", buffer.written());
+}
+
 test "a std newer than the history: what its newest had and this std does not went after it" {
     try expectJudged(null,
         \\const std = @import("std");
