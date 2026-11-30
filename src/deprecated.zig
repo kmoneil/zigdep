@@ -1119,10 +1119,23 @@ const Walker = struct {
         const item = try w.arena.print("{s}.{s}", .{ type_path, name });
         // `pub const ReleaseSafe: @This() = .safe;`: what it is, written as
         // it is to be.
+        const literal = try w.literalOf(member);
         if (deprecation.replacement == null) {
-            if (try w.literalOf(member)) |literal| deprecation.replacement = .{ .text = literal, .resolved = .none };
+            if (literal) |text| deprecation.replacement = .{ .text = text, .resolved = .none };
         }
-        try w.add(token, item, item, deprecation, confidence, .{ .left = .inferred });
+        // A field name is no literal: written as it is.
+        const rewritten: Rewrite = if (how == .literal) w.literalRewrite(token, literal) else .{ .left = .inferred };
+        try w.add(token, item, item, deprecation, confidence, rewritten);
+    }
+
+    /// The rewrite of the name at `token`, written as a literal, to the
+    /// enum literal its declaration is initialized to: `.ReleaseSafe` to
+    /// `.safe`. Where it compiles, the result is of the declaration's own
+    /// type, so the tag is the same value.
+    fn literalRewrite(w: *const Walker, token: Ast.TokenIndex, literal: ?[]const u8) Rewrite {
+        const text = literal orelse return .{ .left = .inferred };
+        const start = w.tree.tokenStart(token);
+        return .{ .fix = .{ .start = start, .end = start + w.tree.tokenSlice(token).len, .text = text[1..] } };
     }
 
     /// The enum literal a declaration is initialized to, as written:

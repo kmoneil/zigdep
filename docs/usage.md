@@ -14,6 +14,9 @@ The README shows each of these in short; this is the whole of it.
 - the new path is a field of another declaration set from the old name
   itself, the same value: `builtin.os` is `builtin.target.os`, as
   `builtin.target` is `.{ .os = os, ... }`;
+- a literal that names a declaration initialized to a literal of its own
+  type, the same value: `.optimize = .ReleaseSafe` becomes `.safe`, as
+  `std.lang.Optimize` has `pub const ReleaseSafe: @This() = .safe;`;
 - the old function does nothing but pass its arguments on, so a call of it
   is a call of what it calls: `std.fmt.bufPrint(buf, f, args)` becomes
   `std.mem.print(buf, f, args)`, and `std.fmt.allocPrint(gpa, f, args)`
