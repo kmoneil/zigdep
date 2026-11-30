@@ -93,6 +93,25 @@ test "excused: the line under the comment lines, or none" {
     try std.testing.expectEqual(null, excused("// zigdep: allow deprecated why", 0));
 }
 
+/// Whether `line` is a well-formed allow comment on a line of its own:
+/// one that suppresses a report on the line it excuses. What a change
+/// deleted can have left a line to report only if it was one.
+pub fn allows(line: []const u8) bool {
+    const at = commentStart(line) orelse return false;
+    if (std.mem.trim(u8, line[0..at], " \t").len > 0) return false;
+    const meaning = parse(line[at..]) orelse return false;
+    return meaning == .allows;
+}
+
+test "allows: only a well-formed allow comment on its own line" {
+    try std.testing.expect(allows("    // zigdep: allow deprecated kept for 0.16\r"));
+    try std.testing.expect(!allows("const label = \"zigdep: allow deprecated why\";"));
+    try std.testing.expect(!allows("f(); // zigdep: allow deprecated why"));
+    try std.testing.expect(!allows("// zigdep: allow deprecated"));
+    try std.testing.expect(!allows("// zigdep: unrelated text"));
+    try std.testing.expect(!allows("/// zigdep: allow deprecated why"));
+}
+
 /// The report for an allow comment that suppressed nothing. Allocated
 /// with `arena`.
 pub fn unused(arena: Allocator, comment: Comment) Allocator.Error!Finding {
