@@ -58,7 +58,7 @@ const context = 3;
 pub fn writeDiff(arena: Allocator, w: *Writer, path: []const u8, old: []const u8, new: []const u8) (Allocator.Error || Writer.Error)!void {
     const old_lines = try linesOf(arena, old);
     const new_lines = try linesOf(arena, new);
-    const ops = try script(arena, old_lines, new_lines);
+    const ops = try script(arena, old_lines, new_lines) orelse try replaced(arena, old_lines.len, new_lines.len);
     var header = false;
 
     var i: usize = 0;
@@ -110,27 +110,39 @@ fn writeHunk(w: *Writer, ops: []const Op, old_lines: []const []const u8, new_lin
     var new_at: usize = 0;
     for (ops) |op| switch (op) {
         .keep => {
-            try w.print(" {s}\n", .{old_lines[old_at]});
+            try writeLine(w, ' ', old_lines[old_at]);
             old_at += 1;
             new_at += 1;
         },
         .delete => {
-            try w.print("-{s}\n", .{old_lines[old_at]});
+            try writeLine(w, '-', old_lines[old_at]);
             old_at += 1;
         },
         .insert => {
-            try w.print("+{s}\n", .{new_lines[new_at]});
+            try writeLine(w, '+', new_lines[new_at]);
             new_at += 1;
         },
     };
 }
 
+/// A line of a hunk, `line` with its line break: one with none, the last
+/// of a text, is marked as patch(1) reads it, or the patch would add one.
+fn writeLine(w: *Writer, mark: u8, line: []const u8) Writer.Error!void {
+    try w.writeByte(mark);
+    try w.writeAll(line);
+    if (!std.mem.endsWith(u8, line, "\n")) try w.writeAll("\n\\ No newline at end of file\n");
+}
+
+/// How many edits `script` looks for at most. Its memory grows with
+/// their square: at this many it is about 32 MB.
+const max_edits = 2000;
+
 /// The shortest run of keeps, deletes and inserts that makes `a` into
 /// `b`, by Myers' algorithm: the work grows with how much differs, which
 /// here is a few lines of a file. Deletes come before the inserts that
-/// replace them.
-fn script(arena: Allocator, a: []const []const u8, b: []const []const u8) Allocator.Error![]Op {
-    const trace = try rounds(arena, a, b);
+/// replace them. Null when it takes more than `max_edits`.
+fn script(arena: Allocator, a: []const []const u8, b: []const []const u8) Allocator.Error!?[]Op {
+    const trace = try rounds(arena, a, b) orelse return null;
     // Back from the end, an edit at a time.
     var ops: std.ArrayList(Op) = .empty;
     var x = a.len;
@@ -163,14 +175,15 @@ fn script(arena: Allocator, a: []const []const u8, b: []const []const u8) Alloca
 /// For each number of edits up to the fewest that make `a` into `b`: how
 /// far along `a` a path with that many gets on each diagonal it reaches,
 /// from diagonal `-edits` on. A diagonal is a line of `x - y`: going
-/// down it keeps a line of both.
-fn rounds(arena: Allocator, a: []const []const u8, b: []const []const u8) Allocator.Error![]const []const usize {
+/// down it keeps a line of both. Null past `max_edits`.
+fn rounds(arena: Allocator, a: []const []const u8, b: []const []const u8) Allocator.Error!?[]const []const usize {
     const max = a.len + b.len;
     const middle: isize = @intCast(max);
     const furthest = try arena.alloc(usize, 2 * max + 2);
     @memset(furthest, 0);
     var trace: std.ArrayList([]const usize) = .empty;
     for (0..max + 1) |round| {
+        if (round > max_edits) return null;
         const edits: isize = @intCast(round);
         var done = false;
         var k = -edits;
@@ -201,6 +214,16 @@ fn fromAbove(row: []const usize, offset: isize, k: isize, edits: isize) bool {
     return row[@intCast(k - 1 + offset)] < row[@intCast(k + 1 + offset)];
 }
 
+/// The run that takes out each of `old` lines and puts in each of `new`:
+/// a diff that holds whatever the texts are, for when finding the
+/// shortest costs too much.
+fn replaced(arena: Allocator, old: usize, new: usize) Allocator.Error![]Op {
+    const ops = try arena.alloc(Op, old + new);
+    @memset(ops[0..old], .delete);
+    @memset(ops[old..], .insert);
+    return ops;
+}
+
 /// Puts the deletes of each run of changes before its inserts, as a
 /// unified diff is read.
 fn settle(ops: []Op) void {
@@ -219,13 +242,17 @@ fn settle(ops: []Op) void {
     }
 }
 
-/// The lines of `text`, without their line breaks: a last line with no
-/// break is a line, and the nothing after a final break is not.
+/// The lines of `text`, each with its line break: a last line with none
+/// is a line, and differs from the same text with one, and the nothing
+/// after a final break is not a line.
 fn linesOf(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8 {
     var lines: std.ArrayList([]const u8) = .empty;
-    var it = std.mem.splitScalar(u8, text, '\n');
-    while (it.next()) |line| try lines.append(arena, line);
-    if (lines.items.len > 0 and lines.items[lines.items.len - 1].len == 0) _ = lines.pop();
+    var start: usize = 0;
+    while (start < text.len) {
+        const end = if (std.mem.findScalarPos(u8, text, start, '\n')) |at| at + 1 else text.len;
+        try lines.append(arena, text[start..end]);
+        start = end;
+    }
     return lines.items;
 }
 
@@ -308,7 +335,9 @@ test "writeDiff: two on a line are one change, near ones share a hunk, far ones 
         \\ 27
         \\ 28
         \\-c(indexOf)
+        \\\ No newline at end of file
         \\+c(find)
+        \\\ No newline at end of file
         \\
     , out.written());
 }
@@ -331,6 +360,25 @@ test "writeDiff: a rewrite across a line break joins the lines, and what follows
         \\ z
         \\
     );
+}
+
+test "writeDiff: past max_edits, one hunk that takes every line out and puts every line in" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // Every other line changed: more edits than the search is let make.
+    var old: std.ArrayList(u8) = .empty;
+    var new: std.ArrayList(u8) = .empty;
+    const lines = max_edits + 2;
+    for (0..lines) |i| {
+        try old.print(arena, "{s}{d}\n", .{ if (i % 2 == 0) "old" else "same", i });
+        try new.print(arena, "{s}{d}\n", .{ if (i % 2 == 0) "new" else "same", i });
+    }
+    var out: Writer.Allocating = .init(arena);
+    try writeDiff(arena, &out.writer, "a", old.items, new.items);
+    const header = try arena.print("--- a/a\n+++ b/a\n@@ -1,{d} +1,{d} @@\n-old0\n", .{ lines, lines });
+    try std.testing.expect(std.mem.startsWith(u8, out.written(), header));
+    try std.testing.expectEqual(2 * lines, std.mem.count(u8, out.written(), "\n") - 3);
 }
 
 test "apply: a fix that starts inside the one before it is not made, and none is no change" {
