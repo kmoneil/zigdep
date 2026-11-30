@@ -279,11 +279,9 @@ pub fn instead(table: Table, path: []const u8) ?struct { use: []const u8, rest: 
     return .{ .use = found.use, .rest = found.rest };
 }
 
-/// Which release of the table a std is: the newest the table has that is
-/// not newer than `version`, or the newest when the version is not known.
-/// Null for a Zig older than the history.
-pub fn releaseOf(table: Table, version: ?std.SemanticVersion) ?u8 {
-    const v = version orelse return @intCast(table.releases.len - 1);
+/// Which release of the table a std of Zig `v` is: the newest the table
+/// has that is not newer than `v`. Null for a Zig older than the history.
+pub fn releaseOf(table: Table, v: std.SemanticVersion) ?u8 {
     var found: ?u8 = null;
     for (table.releases, 0..) |name, i| {
         const release = std.SemanticVersion.parse(name) catch continue;
@@ -356,7 +354,6 @@ pub fn goneBy(table: Table, path: []const u8, target: u8) ?Gone {
 
 test "releaseOf and goneBy: what a release no longer has, from when, and what to use" {
     const table = sample();
-    try std.testing.expectEqual(3, releaseOf(table, null).?);
     try std.testing.expectEqual(2, releaseOf(table, .{ .major = 0, .minor = 13, .patch = 9 }).?);
     try std.testing.expectEqual(3, releaseOf(table, .{ .major = 0, .minor = 18, .patch = 0 }).?);
     try std.testing.expectEqual(null, releaseOf(table, .{ .major = 0, .minor = 10, .patch = 1 }));

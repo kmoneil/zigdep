@@ -216,7 +216,9 @@ pub const World = struct {
             error.NotAHistory => return null,
         };
         if (history_zig.newerThanAll(table, world.zig_version)) return .{ .table = table, .release = @intCast(table.releases.len) };
-        return .{ .table = table, .release = history_zig.releaseOf(table, world.zig_version) orelse return null };
+        // A std whose version nothing said is taken for the newest.
+        const version = world.zig_version orelse return .{ .table = table, .release = @intCast(table.releases.len - 1) };
+        return .{ .table = table, .release = history_zig.releaseOf(table, version) orelse return null };
     }
 
     /// What is said of `id`, if a `@compileError` was left in its place:
