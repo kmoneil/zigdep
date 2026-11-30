@@ -1617,6 +1617,7 @@ test {
     _ = @import("markers.zig");
     _ = @import("overlay.zig");
     _ = @import("memmove.zig");
+    _ = @import("forward.zig");
     _ = @import("mend.zig");
     _ = @import("query.zig");
     _ = @import("report.zig");

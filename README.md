@@ -108,7 +108,9 @@ nothing. [docs/findings.md](docs/findings.md) has the details.
 - the new name is the same declaration renamed: `std.mem.indexOf` to
   `std.mem.find`;
 - the old function only passes its arguments on:
-  `std.fmt.allocPrint(gpa, f, args)` to `gpa.print(f, args)`;
+  `std.fmt.allocPrint(gpa, f, args)` to `gpa.print(f, args)`, and
+  `run.addPrefixedArtifactArg("--bin=", exe)` to
+  `run.addArtifactArg2(exe, .{ .prefix = "--bin=" })`;
 - `@intFromFloat(x)` to `@trunc(x)`;
 - `std.mem.copyForwards(u8, buf, text)` to
   `@memmove(buf[0..text.len], text)`.

@@ -46,6 +46,7 @@ const Allocator = std.mem.Allocator;
 
 const catalog = @import("catalog.zig");
 const children = @import("children.zig");
+const forward = @import("forward.zig");
 const index_zig = @import("index.zig");
 const Index = index_zig.Index;
 const ContainerId = index_zig.ContainerId;
@@ -120,6 +121,9 @@ const Walker = struct {
     /// How many names deep `typeOf` and `boundTo` are, each following a
     /// name to what it is bound to: held to `max_names`.
     depth: usize = 0,
+    /// The call last visited and what it calls, so that a method found
+    /// deprecated in what it calls has the call to rewrite.
+    called: ?struct { callee: Node.Index, call: Node.Index } = null,
 
     const Scope = std.StringHashMapUnmanaged(Binding);
 
@@ -143,6 +147,7 @@ const Walker = struct {
                 if (tag == .field_access) try w.reportMember(node);
                 var list: std.ArrayList(Node.Index) = .empty;
                 try children.append(w.arena, tree, node, &list);
+                if (tag != .identifier and tag != .field_access) w.called = .{ .callee = list.items[0], .call = node };
                 // The first child is the left of the access, or what is called.
                 for (list.items, 0..) |child, i| try w.visit(child, i == 0);
             },
@@ -712,8 +717,82 @@ const Walker = struct {
         const renamed: Rewrite = if (try w.renamedOn(receiver, member, deprecation)) |name|
             .{ .fix = .{ .start = tree.tokenStart(name_token), .end = tree.tokenStart(name_token) + tree.tokenSlice(name_token).len, .text = name } }
         else
-            .{ .left = .inferred };
+            try w.passedOn(node, member) orelse .{ .left = .inferred };
         try w.add(name_token, item, said, deprecation, .inferred, renamed);
+    }
+
+    /// The rewrite of the call of `member` that `node` is what it calls,
+    /// when `member` does nothing but call another method of its type with
+    /// its parameters (forward.zig), and each argument lands where a value
+    /// of its parameter's type is taken: `run.addPrefixedArtifactArg(p, a)`
+    /// to `run.addArtifactArg2(a, .{ .prefix = p })`. Left where that
+    /// reads the arguments in another order and more than one does more
+    /// than be read; null where `member` is no such method.
+    fn passedOn(w: *Walker, node: Node.Index, member: DeclId) Index.Error!?Rewrite {
+        const called = w.called orelse return null;
+        if (called.callee != node) return null;
+        const index = w.world.index;
+        const d = index.decl(member).*;
+        if (d.kind != .function) return null;
+        const shape = try forward.shapeOf(w.arena, &index.fileOf(member).tree, d.node) orelse return null;
+        const target = index.member(d.container, shape.method.name) orelse return null;
+        const t = index.decl(target);
+        if (t.kind != .function or !t.is_pub or try w.world.deprecation(target) != null) return null;
+        if (!try w.takenAlike(member, target, shape)) return null;
+        var buffer: [1]Node.Index = undefined;
+        const call = w.tree.fullCall(&buffer, called.call).?;
+        const text = switch (try forward.text(w.arena, shape, w.tree, call.ast.params) orelse return null) {
+            .text => |written| written,
+            .reordered => return .{ .left = .reordered },
+        };
+        const name_token = w.tree.nodeData(node).node_and_token[1];
+        return .{ .fix = .{ .start = w.tree.tokenStart(name_token), .end = w.tree.tokenStart(w.tree.lastToken(called.call)) + 1, .text = text } };
+    }
+
+    /// Whether each argument `member` passes on, as `shape` says, lands
+    /// where `target` takes a value of the type `member` took it as,
+    /// written alike in the same file: a parameter of `target`, or a field
+    /// of the struct one of its parameters is. Then the call's argument
+    /// coerces there as it did.
+    fn takenAlike(w: *Walker, member: DeclId, target: DeclId, shape: forward.Shape) Index.Error!bool {
+        const index = w.world.index;
+        const t = index.decl(target).*;
+        if (!index.sameFile(index.decl(member).container, t.container)) return false;
+        const tree = &index.fileOf(target).tree;
+        var buffer: [1]Node.Index = undefined;
+        const proto = tree.fullFnProto(&buffer, t.node) orelse return false;
+        var params = proto.iterate(tree);
+        // What it is called on.
+        _ = params.next() orelse return false;
+        for (shape.args) |arg| {
+            const param = params.next() orelse return false;
+            const taken = param.type_expr orelse return false;
+            const alike = switch (arg) {
+                .param => |at| forward.sameText(tree, taken, shape.types[at]),
+                .literal => |fields| try w.fieldsAlike(t.container, taken, fields, shape),
+            };
+            if (!alike) return false;
+        }
+        // Every parameter given: one left would want a value of its own.
+        return params.next() == null;
+    }
+
+    /// Whether each of `fields`, set in a literal of the struct the type
+    /// `taken` written in `scope` is, is of the type `shape` says its
+    /// parameter was, written alike in that file.
+    fn fieldsAlike(w: *Walker, scope: ContainerId, taken: Node.Index, fields: []const forward.Field, shape: forward.Shape) Index.Error!bool {
+        const index = w.world.index;
+        const options = try index.typeAt(scope, taken) orelse return false;
+        if (!index.sameFile(options, scope)) return false;
+        for (fields) |field| {
+            const found = index.member(options, field.name.name) orelse return false;
+            const f = index.decl(found);
+            if (f.kind != .field) return false;
+            const tree = &index.fileOf(found).tree;
+            const field_type = tree.fullContainerField(f.node).?.ast.type_expr.unwrap() orelse return false;
+            if (!forward.sameText(tree, field_type, shape.types[field.param])) return false;
+        }
+        return true;
     }
 
     /// The name to write for `member` of `receiver`, deprecated as

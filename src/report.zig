@@ -99,6 +99,10 @@ pub const Finding = struct {
         /// The rewrite would read an argument twice, and reading it may
         /// do more: `std.mem.copyForwards(T, dest, f())` to `@memmove`.
         read_twice,
+        /// The rewrite would read the arguments in another order, and more
+        /// than one does more than be read: `run.addPrefixedArtifactArg(p(),
+        /// a())` to `run.addArtifactArg2(a(), .{ .prefix = p() })`.
+        reordered,
 
         /// Why, as `--fix`'s line on stderr says it.
         pub fn text(left: Left) []const u8 {
@@ -113,6 +117,7 @@ pub const Finding = struct {
                 .kind_unknown => "the kind of type not known",
                 .local_name => "a local name it would leave unused",
                 .read_twice => "an argument it would read twice",
+                .reordered => "arguments it would read in another order",
             };
         }
     };

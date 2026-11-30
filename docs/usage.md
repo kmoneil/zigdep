@@ -21,6 +21,15 @@ The README shows each of these in short; this is the whole of it.
   is a call of what it calls: `std.fmt.bufPrint(buf, f, args)` becomes
   `std.mem.print(buf, f, args)`, and `std.fmt.allocPrint(gpa, f, args)`
   becomes `gpa.print(f, args)`;
+- a method of a value whose type the file says does nothing but call
+  another of that type with its other parameters, some of them as the
+  fields of a struct literal: `run.addArtifactArg(exe)` becomes
+  `run.addArtifactArg2(exe, .{})` and `run.addPrefixedArtifactArg(p, exe)`
+  becomes `run.addArtifactArg2(exe, .{ .prefix = p })`, for each of
+  `std.Build.Step.Run`'s thirteen. Each argument lands where a value of
+  its parameter's type is taken, so it coerces as it did; and as that can
+  read them in another order, it is made there only where one of them at
+  most does more than be read;
 - `@intFromFloat`, which the language reference says is `@trunc`: it
   becomes `@trunc`, and around `@floor`, `@ceil`, `@round` or `@trunc` it
   goes, as they give an integer where the result is one;
@@ -39,7 +48,8 @@ The README shows each of these in short; this is the whole of it.
   field, a literal, or a slice of those.
 
 It then reports what is left, and says on stderr how many it rewrote and
-how many it left, by why:
+how many it left, by why. `--dry-run` reports nothing, so it exits 0
+whatever it would leave; `--fix` exits 1 when it leaves any:
 
 ```console
 $ zigdep --fix --dry-run src     # the diff, and nothing written
@@ -55,7 +65,9 @@ Left for a person:
 - a rewrite that would take out a use of a name local to the function
   (`const fmt = std.fmt;` in a block), which may be its last: Zig rejects
   a local constant nothing uses;
-- a member reached through a value;
+- a member reached through a value, but for the methods above;
+- a call of one of those methods whose arguments it would read in another
+  order, more than one of them a call: put one in a `const` first;
 - a source `@memmove` would read twice that does more than be read
   (`std.mem.copyForwards(u8, buf, next())`): put it in a `const` first;
 - `@intFromEnum` and `@enumFromInt`, which `zig fmt` rewrites;
