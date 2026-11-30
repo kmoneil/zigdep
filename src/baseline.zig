@@ -50,18 +50,24 @@ pub const Baseline = struct {
             bad_line.* = number;
             const line = std.mem.trimEnd(u8, raw, "\r");
             if (line.len == 0 or line[0] == '#') continue;
-            var fields = std.mem.splitScalar(u8, line, '\t');
-            const path = fields.next().?;
-            const item = fields.next() orelse return error.BadBaseline;
-            // No file zigdep reads, at most maxInt(u32) bytes, has more
-            // uses than that, and held to it no sum of counts can overflow.
-            const count = std.fmt.parseInt(u32, fields.next() orelse return error.BadBaseline, 10) catch return error.BadBaseline;
-            if (fields.next() != null or path.len == 0 or item.len == 0 or count == 0) return error.BadBaseline;
+            const entry = try parseLine(line);
             // Each file and name once: of two counts, neither is the one.
-            if (baseline.held(path, item) != 0) return error.BadBaseline;
-            try baseline.set(arena, path, item, count);
+            if (baseline.held(entry.path, entry.item) != 0) return error.BadBaseline;
+            try baseline.set(arena, entry.path, entry.item, entry.count);
         }
         return baseline;
+    }
+
+    /// A line of a baseline: a file, a name and a count, tabs between.
+    fn parseLine(line: []const u8) error{BadBaseline}!struct { path: []const u8, item: []const u8, count: u32 } {
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        const path = fields.next().?;
+        const item = fields.next() orelse return error.BadBaseline;
+        // No file zigdep reads, at most maxInt(u32) bytes, has more uses
+        // than that, and held to it no sum of counts can overflow.
+        const count = std.fmt.parseInt(u32, fields.next() orelse return error.BadBaseline, 10) catch return error.BadBaseline;
+        if (fields.next() != null or path.len == 0 or item.len == 0 or count == 0) return error.BadBaseline;
+        return .{ .path = path, .item = item, .count = count };
     }
 
     fn set(baseline: *Baseline, arena: Allocator, path: []const u8, item: []const u8, count: usize) Allocator.Error!void {
@@ -97,16 +103,32 @@ pub const Baseline = struct {
     /// with a tab or a line break, which split it; a path starting with `#`,
     /// which would be read back as a comment; and one outside the current
     /// directory, where the baseline is read, which no run elsewhere names.
-    pub fn unwritable(baseline: *const Baseline) ?struct { name: []const u8, why: []const u8 } {
+    pub fn unwritable(baseline: *const Baseline) ?Unwritable {
         for (baseline.files.keys(), baseline.files.values()) |path, file| {
-            if (std.mem.findAny(u8, path, "\t\r\n") != null) return .{ .name = path, .why = "has a tab or a line break in it" };
-            if (path[0] == '#') return .{ .name = path, .why = "starts with #, so would read as a comment" };
-            if (std.Io.Dir.path.isAbsolute(path) or walk.leaves(path)) return .{ .name = path, .why = "is outside the current directory, where the baseline is read" };
+            if (pathUnwritable(path)) |why| return .{ .name = path, .why = why };
             for (file.keys()) |item| {
-                if (std.mem.findAny(u8, item, "\t\r\n") != null) return .{ .name = item, .why = "has a tab or a line break in it" };
+                if (splits(item)) return .{ .name = item, .why = split_why };
             }
         }
         return null;
+    }
+
+    /// A name the baseline cannot hold, and why.
+    pub const Unwritable = struct { name: []const u8, why: []const u8 };
+
+    const split_why = "has a tab or a line break in it";
+
+    /// Why the baseline cannot hold `path`, if it cannot.
+    fn pathUnwritable(path: []const u8) ?[]const u8 {
+        if (splits(path)) return split_why;
+        if (path[0] == '#') return "starts with #, so would read as a comment";
+        if (std.Io.Dir.path.isAbsolute(path) or walk.leaves(path)) return "is outside the current directory, where the baseline is read";
+        return null;
+    }
+
+    /// Whether `text` would split a line of the baseline.
+    fn splits(text: []const u8) bool {
+        return std.mem.findAny(u8, text, "\t\r\n") != null;
     }
 
     /// How many uses it holds, of how many names in how many files.
@@ -127,6 +149,22 @@ pub const Baseline = struct {
         return .{ .uses = uses, .entries = entries, .files = files };
     }
 };
+
+/// How many uses of each deprecated name `findings` has. Allocated with
+/// `arena`.
+fn countHeld(arena: Allocator, findings: []const Finding) Allocator.Error!Counts {
+    var counts: Counts = .empty;
+    for (findings) |finding| {
+        const item = heldItem(finding) orelse continue;
+        const entry = try counts.getOrPut(arena, item);
+        if (!entry.found_existing) {
+            entry.key_ptr.* = try arena.dupe(u8, item);
+            entry.value_ptr.* = 0;
+        }
+        entry.value_ptr.* += 1;
+    }
+    return counts;
+}
 
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
@@ -173,16 +211,7 @@ pub const Run = struct {
     pub fn take(run: *Run, path: []const u8, findings: []const Finding) Allocator.Error![]const Finding {
         const arena = run.arena;
         const key = try run.keyOf(path);
-        var counts: Counts = .empty;
-        for (findings) |finding| {
-            const item = heldItem(finding) orelse continue;
-            const entry = try counts.getOrPut(arena, item);
-            if (!entry.found_existing) {
-                entry.key_ptr.* = try arena.dupe(u8, item);
-                entry.value_ptr.* = 0;
-            }
-            entry.value_ptr.* += 1;
-        }
+        const counts = try countHeld(arena, findings);
         try run.seen.files.put(arena, key, counts);
 
         var kept: std.ArrayList(Finding) = .empty;
