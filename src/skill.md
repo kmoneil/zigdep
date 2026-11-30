@@ -205,7 +205,9 @@ old function does nothing but pass its arguments on, as
 `std.fmt.allocPrint(gpa, f, args)` does to `gpa.print(f, args)`, or what
 std says to use does the same, as `@memmove(dest[0..source.len],
 source)` does for `std.mem.copyForwards(T, dest, source)`.
-`--fix --dry-run` prints the diff and writes nothing:
+`--fix --dry-run` prints the diff and writes nothing. It reports no
+findings, so it exits 0 whatever it would leave; `--fix` exits 1 when it
+leaves any:
 
 ```zig
 const std = @import("std");
@@ -249,7 +251,14 @@ what the code does:
   declarations before changing the call: `zigdep explain <name>` says
   where the old one is, and its body often shows the new call.
 - **reached through a value**: the type was worked out, not looked up.
-  Check it is right, then rename.
+  Check it is right, then rename. A method that only calls another of
+  its type, `run.addArtifactArg(exe)` to `run.addArtifactArg2(exe, .{})`,
+  is rewritten all the same.
+- **arguments it would read in another order**:
+  `run.addPrefixedDirectoryArg(b.fmt(...), b.path("."))` becomes
+  `run.addDirectoryArg2(b.path("."), .{ .prefix = b.fmt(...) })`, which
+  reads the path first; with two calls that may matter, so it is left. Put
+  one in a `const` first.
 - **a builtin function**: `@intFromEnum` and `@enumFromInt`, which `zig
   fmt` rewrites. `--fix` rewrites `@intFromFloat` itself.
 
