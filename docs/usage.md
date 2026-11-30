@@ -1,0 +1,140 @@
+# Working through findings
+
+The README shows each of these in short; this is the whole of it.
+
+## `--fix`
+
+`zigdep --fix` rewrites a use only where the code keeps its meaning:
+
+- the new name is the same declaration under another name
+  (`std.mem.indexOf` is `std.mem.find`, `std.fs.path` is
+  `std.Io.Dir.path`);
+- the old function does nothing but pass its arguments on, so a call of it
+  is a call of what it calls: `std.fmt.bufPrint(buf, f, args)` becomes
+  `std.mem.print(buf, f, args)`, and `std.fmt.allocPrint(gpa, f, args)`
+  becomes `gpa.print(f, args)`;
+- `@intFromFloat`, which the language reference says is `@trunc`: it
+  becomes `@trunc`, and around `@floor`, `@ceil`, `@round` or `@trunc` it
+  goes, as they give an integer where the result is one.
+
+It then reports what is left, and says on stderr how many it rewrote and
+how many it left, by why:
+
+```console
+$ zigdep --fix --dry-run src     # the diff, and nothing written
+$ zigdep --fix src
+src/text.zig:31:13: deprecated: std.mem.copyForwards: use @memmove instead
+zigdep: rewrote 212 uses in 40 files, left 3 (reached through a value 2, no replacement named 1)
+```
+
+Left for a person:
+
+- a replacement that is another declaration;
+- a member reached through a value;
+- `@intFromEnum` and `@enumFromInt`, which `zig fmt` rewrites;
+- a use under an allow comment.
+
+A file is written whole or not at all, and only if what it becomes still
+parses and has nothing left that `--fix` would rewrite. A new name is
+seldom the old one's length, so run `zig fmt` after: a line it had set in
+columns may need setting again.
+
+## A baseline: `--update-baseline` and `--check`
+
+A tree written before a deprecation cannot be clean on the day it takes
+zigdep up. `zigdep --update-baseline <paths>` writes `deprecated.baseline`:
+for each file, each deprecated name it uses and how many times. `zigdep
+--check <paths>` then passes over what that holds and fails only on what
+is new, a name a file did not use or more uses of one than it had:
+
+```console
+$ zigdep --update-baseline build.zig src
+zigdep: wrote deprecated.baseline: 98 uses of deprecated names in 31 files
+$ zigdep --check build.zig src
+src/text.zig:12:20: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+src/text.zig:40:22: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+zigdep: src/text.zig: 2 uses of std.mem.indexOfScalar, and deprecated.baseline holds 1
+```
+
+- It counts and does not hold lines, so code that moves does not fail the
+  check. Every use of the name is shown when there is one too many, since
+  no count says which is the new one.
+- Where a file has fewer than the baseline holds, `--check` says so and
+  `--update-baseline` takes it down.
+- An update only takes it down: where it would hold more uses than it
+  does, it names them, writes nothing and exits 1. `--update-baseline
+  --raise` lets them in, for the day a new Zig deprecates more names.
+- A file that does not parse, and an allow comment that suppresses
+  nothing, are reported whatever it holds.
+
+Commit the file: its diff is the debt going down.
+
+## Changed lines only: `--diff <ref>`
+
+`zigdep --diff <ref> <paths>` reports only what is on a line changed since
+a commit, as `git diff <ref>` shows it, uncommitted edits included:
+`--diff HEAD` for an edit not yet committed, `--diff origin/main...` for a
+branch.
+
+```console
+$ zigdep --diff HEAD build.zig src
+src/text.zig:40:22: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+```
+
+- A file git does not track, and does not ignore, has every line changed;
+  a file git sees moved has only the lines it changed.
+- It narrows as `--only` does: what is not on a changed line is not
+  reported, does not count toward the exit status, and is not rewritten
+  by `--fix`.
+- An allow comment that suppresses nothing is reported when its line, or
+  the line it excuses, changed. One the change deleted brings out the use
+  it excused, which is reported.
+- A changed file that does not parse is reported whatever line its error
+  is on.
+- With `--check`, the baseline has the file whole first, then the lines:
+  a use moved onto a changed line is still held, and where a name has one
+  use too many, only its uses on changed lines are shown.
+- Outside a git work tree, or with a ref git does not know, it exits 2 and
+  says which.
+
+`--diff origin/main` holds what `main` changed since the branch left it,
+as well as the branch's own changes, as `git diff origin/main` does. For
+the branch's alone, `--diff origin/main...` compares with the commit it
+left `main` from, as git's three dots do.
+
+## A part at a time: `--only` and `--removed-by`
+
+On a large tree, `--only std.mem` reports only uses of that name and of
+what is under it, and `--removed-by 0.18.0` only uses of what the standard
+library says is gone by that Zig.
+
+## Allow comments
+
+A use that has to stay says why, on the line above it:
+
+```zig
+// zigdep: allow deprecated this file is also built with 0.16
+const at = std.mem.indexOfScalar(u8, text, ' ');
+```
+
+The reason is required, and may run on over the comment lines that
+follow. An allow comment that suppresses nothing (the use is gone, it
+gives no reason, it names no rule, or it sits at the end of a line of
+code) is reported itself, as `allow`.
+
+## `list` and `explain`
+
+`zigdep list` prints every name the Zig in use deprecates with what to
+write in its place, a line each (245 for Zig 0.17.1), and `zigdep list
+std.Build` only those under one name: short enough to hand a model as
+context. `--format md` and `--format json` give the same as a table and as
+an array.
+
+`zigdep explain` exits 1 if a name it was given is deprecated, gone or not
+there, and 0 if every one is a name to write. For a std path, `history:`
+says which releases from 0.11.0 had it, from when they marked it
+deprecated and what they said to use, and the release it was gone from:
+read from the std of every release when zigdep was built, so it answers
+for a name the Zig in use no longer has. Where a name went with no word
+from std of what replaced it (`std.io.getStdOut`, `std.fs.cwd`), what the
+release notes say is added.
