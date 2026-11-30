@@ -1,0 +1,13 @@
+# Tests compare multiline string literals byte for byte, read the docs, the
+# skill and the golden list line by line, and zig fmt --check holds every
+# source file: keep LF on every platform, Windows checkouts included.
+*.zig text eol=lf
+*.zon text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.baseline text eol=lf
+# Run by bash on every runner, Windows too.
+*.sh text eol=lf
+tools/* text eol=lf
+# The history table zigdep embeds: bytes, never text.
+*.bin binary
