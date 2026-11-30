@@ -52,8 +52,87 @@ pub const World = struct {
     /// in no directory.
     checked_path: ?[]const u8 = null,
 
-    /// The history, and the release of it the std read is.
+    /// With `--zig`: the release of the history the checked code is judged
+    /// against, where it is not the one the std read is. What that std
+    /// resolves under `std` is then said of as the history has it in that
+    /// release: deprecated, a compile error left in its place, gone, or
+    /// not there yet. Set by `judgeAgainst`.
+    target: ?u8 = null,
+    /// What the history has, in the target release, of each declaration
+    /// asked about; null for one not std's, of which this std says.
+    at_target: std.AutoHashMapUnmanaged(DeclId, ?AtTarget) = .empty,
+
+    /// The history, and the release of it the std read is: one past its
+    /// newest for a std newer than all it has.
     pub const Past = struct { table: history_zig.Table, release: u8 };
+
+    pub const AtTarget = struct {
+        path: []const u8,
+        /// The span that has the target release; null when it is not there.
+        span: ?history_zig.Span,
+    };
+
+    /// Judges what is checked against release `release` of `table`, rather
+    /// than the one the std read is.
+    pub fn judgeAgainst(world: *World, table: history_zig.Table, release: u8) void {
+        world.target = release;
+        world.past = .{ .found = .{ .table = table, .release = release } };
+    }
+
+    /// The version of the Zig the code is judged against: the target's,
+    /// or the std's when there is none and it is known.
+    pub fn judgedVersion(world: *const World) ?std.SemanticVersion {
+        const target = world.target orelse return world.zig_version;
+        return std.SemanticVersion.parse(world.past.?.found.?.table.releases[target]) catch null;
+    }
+
+    /// What the history has of `id` in the target release, when there is a
+    /// target and `id` has a pub path under `std`.
+    fn atTarget(world: *World, id: DeclId) Index.Error!?AtTarget {
+        const target = world.target orelse return null;
+        if (world.at_target.get(id)) |said| return said;
+        const said: ?AtTarget = said: {
+            const path = try (try world.paths()).pathOf(world.arena, world.index, id) orelse break :said null;
+            // What the history does not hold is as this std marks it: a
+            // field or an enum tag, the `builtin` module, a declaration in
+            // every release and never marked.
+            if (!std.mem.startsWith(u8, path, "std.")) break :said null;
+            const entry = world.past.?.found.?.table.find(path) orelse break :said null;
+            break :said .{ .path = path, .span = history_zig.spanAt(entry, target) };
+        };
+        try world.at_target.put(world.arena, id, said);
+        return said;
+    }
+
+    /// What the target release had of the std path `path`, which the std
+    /// read need not have. Null with no target, or when it did not have it.
+    pub fn pathAtTarget(world: *const World, path: []const u8) ?AtTarget {
+        const target = world.target orelse return null;
+        const entry = world.past.?.found.?.table.find(path) orelse return null;
+        return .{ .path = path, .span = history_zig.spanAt(entry, target) orelse return null };
+    }
+
+    /// The marker the target release had on what `said` is of, of `class`
+    /// `.deprecated` or `.tombstone`, if it had that one.
+    pub fn markerAt(world: *const World, said: AtTarget, class: markers.Class) ?markers.Marker {
+        const span = said.span orelse return null;
+        const target = world.target.?;
+        const compile_error = if (span.compile_error) |first| first <= target else false;
+        const holds = switch (class) {
+            .tombstone => compile_error,
+            .deprecated => !compile_error and if (span.since) |since| since <= target else false,
+            else => false,
+        };
+        if (!holds) return null;
+        return .{ .class = class, .replacement = span.replacement, .reason = span.reason, .removal = if (class == .deprecated) span.removal else null };
+    }
+
+    /// When the target release no longer has `id`, which this std has: as
+    /// the history says, when it went and what to use. Null with no target.
+    pub fn goneAt(world: *World, id: DeclId) Index.Error!?history_zig.Gone {
+        const said = try world.atTarget(id) orelse return null;
+        return history_zig.goneBy(world.past.?.found.?.table, said.path, world.target.?);
+    }
 
     /// The overlay's usage entry for `container`, if a way of using it is
     /// deprecated.
@@ -117,7 +196,10 @@ pub const World = struct {
     /// Which of the builtin functions in `builtins.table` this Zig
     /// deprecates.
     pub fn builtins(world: *World) Index.Error!*const builtins_zig.Known {
-        if (world.deprecated_builtins == null) world.deprecated_builtins = try .read(world.index, world.zig_version);
+        if (world.deprecated_builtins == null) world.deprecated_builtins = if (world.target != null)
+            try .readAt(world.index, world.judgedVersion())
+        else
+            try .read(world.index, world.zig_version);
         return &world.deprecated_builtins.?;
     }
 
@@ -133,12 +215,14 @@ pub const World = struct {
             error.OutOfMemory => |e| return e,
             error.NotAHistory => return null,
         };
+        if (history_zig.newerThanAll(table, world.zig_version)) return .{ .table = table, .release = @intCast(table.releases.len) };
         return .{ .table = table, .release = history_zig.releaseOf(table, world.zig_version) orelse return null };
     }
 
     /// What is said of `id`, if a `@compileError` was left in its place:
     /// a use of it does not compile.
-    pub fn tombstone(world: *World, id: DeclId) Allocator.Error!?markers.Marker {
+    pub fn tombstone(world: *World, id: DeclId) Index.Error!?markers.Marker {
+        if (try world.atTarget(id)) |said| return world.markerAt(said, .tombstone);
         const marker = try catalog.markerOf(world.arena, world.index, id) orelse return null;
         return if (marker.class == .tombstone) marker else null;
     }
@@ -147,7 +231,10 @@ pub const World = struct {
     pub fn deprecation(world: *World, id: DeclId) Index.Error!?Deprecation {
         if (world.known.get(id)) |known| return known;
         const found: ?Deprecation = found: {
-            const marker = try catalog.markerOf(world.arena, world.index, id) orelse break :found null;
+            const marker = if (try world.atTarget(id)) |said|
+                world.markerAt(said, .deprecated) orelse break :found null
+            else
+                try catalog.markerOf(world.arena, world.index, id) orelse break :found null;
             if (marker.class != .deprecated) break :found null;
             break :found .{
                 .marker = marker,

@@ -23,7 +23,8 @@ const usage =
     \\Usage: zigdep [--exclude <path>]... [--format <format>] [--summary]
     \\              [--only <name>] [--removed-by <version>] [--diff <ref>]
     \\              [--fix [--dry-run]] [--check | --update-baseline [--raise]]
-    \\              [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
+    \\              [--zig-exe <path> | --zig-lib-dir <dir>] [--zig <version>]
+    \\              <path>...
     \\       zigdep list [--format text|md|json] [<name>]
     \\       zigdep explain <name>...
     \\       zigdep skill [<topic>... | --all | --install <dir>]
@@ -92,6 +93,11 @@ const usage =
     \\                        place of the one on the PATH.
     \\  --zig-lib-dir <dir>   Read the standard library in <dir>/std, and ask
     \\                        no zig.
+    \\  --zig <version>       Judge the code against this Zig release, as the
+    \\                        history zigdep embeds has it, before that Zig
+    \\                        is installed: what it deprecates, and what it no
+    \\                        longer has. The standard library read still
+    \\                        says what the code's names are.
     \\
     \\`// zigdep: allow deprecated <reason>` on the line above a use keeps it
     \\from being reported. One that suppresses nothing is reported itself.
@@ -169,6 +175,7 @@ pub fn main(init: std.process.Init) !u8 {
         },
         else => unreachable,
     };
+    if (!try judge(arena, &world, run, found)) return 2;
     if (try checkFiles(gpa, io, listed.targets, &world, run, found, out)) unreadable = true;
     return if (unreadable) 2 else @intFromBool(world.reported > 0);
 }
@@ -216,6 +223,7 @@ fn listTargets(arena: std.mem.Allocator, io: Io, run: Run) !?Listed {
 fn checkFiles(gpa: std.mem.Allocator, io: Io, targets: []const Target, world: *World, run: Run, found: zig_env.Found, out: *Io.Writer) !bool {
     var unreadable = false;
     var reports: report.Out = .init(out, run.format);
+    reports.zig = judgedName(world, found);
     // A dry run prints what would change, and no reports.
     const reporting = !run.dry_run;
     if (reporting) try reports.begin();
@@ -238,7 +246,7 @@ fn checkFiles(gpa: std.mem.Allocator, io: Io, targets: []const Target, world: *W
     try out.flush();
     if (run.fix) mended.say(run.dry_run);
     const closed = if (held) |*with| try closeBaseline(io, with, run, world) else true;
-    if (run.summary) summarize(checked, run.diff, found, reports.tally);
+    if (run.summary) summarize(checked, run.diff, world, found, reports.tally);
     return unreadable or mended.failed or !closed;
 }
 
@@ -521,14 +529,58 @@ fn answerAsk(arena: std.mem.Allocator, world: *World, zig: query.Zig, ask: Ask, 
 /// What `--summary` says: how much was checked, and with `--diff` since
 /// what, against which Zig, and what was reported. A clean run against the
 /// wrong Zig means nothing, so it says which.
-fn summarize(checked: usize, since: ?[]const u8, found: zig_env.Found, tally: report.Tally) void {
+fn summarize(checked: usize, since: ?[]const u8, world: *const World, found: zig_env.Found, tally: report.Tally) void {
     std.debug.print("zigdep: checked {d} file{s} ", .{ checked, if (checked == 1) "" else "s" });
     if (since) |ref| std.debug.print("changed since {s} ", .{ref});
     std.debug.print("against ", .{});
+    writeAgainst(world, found);
+    std.debug.print(", {f}\n", .{tally});
+}
+
+/// What the code is judged against, on stderr: the Zig whose std was
+/// read, and before it the release `--zig` names.
+fn writeAgainst(world: *const World, found: zig_env.Found) void {
+    if (world.target) |target| {
+        std.debug.print("Zig {s} as zigdep's history has it, reading the std of ", .{world.past.?.found.?.table.releases[target]});
+    }
     if (found.version) |version| {
         std.debug.print("Zig {s} ({s})", .{ version, found.std_dir });
     } else std.debug.print("the std in {s}", .{found.std_dir});
-    std.debug.print(", {f}\n", .{tally});
+}
+
+/// With `--zig`, sets `world` to judge against that release of the history
+/// this zigdep embeds, and says so unless `--summary` will. False, having
+/// said which releases it has, when it has no such one.
+fn judge(arena: std.mem.Allocator, world: *World, run: Run, found: zig_env.Found) !bool {
+    const version = run.zig orelse return true;
+    const table = history.load(arena) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        error.NotAHistory => {
+            std.debug.print("zigdep: --zig: the history this zigdep embeds cannot be read\n", .{});
+            return false;
+        },
+    };
+    const release = history.releaseNamed(table, version) orelse {
+        std.debug.print("zigdep: --zig {s}: the history this zigdep embeds has no such release. It has ", .{version});
+        for (table.releases, 0..) |name, i| std.debug.print("{s}{s}", .{ if (i == 0) "" else ", ", name });
+        std.debug.print(". For any other Zig, name its standard library with --zig-lib-dir.\n", .{});
+        return false;
+    };
+    world.judgeAgainst(table, release);
+    // Not the Zig that will build the code, so said every run.
+    if (!run.summary) {
+        std.debug.print("zigdep: judging against ", .{});
+        writeAgainst(world, found);
+        std.debug.print("\n", .{});
+    }
+    return true;
+}
+
+/// The Zig release the code is judged against, for JSON: `--zig`'s, or
+/// that of the std read.
+fn judgedName(world: *const World, found: zig_env.Found) ?[]const u8 {
+    const target = world.target orelse return found.version;
+    return world.past.?.found.?.table.releases[target];
 }
 
 /// The directory of the standard library to read, or null, having said
@@ -635,6 +687,8 @@ const Run = struct {
     excludes: []const []const u8 = &.{},
     zig_exe: ?[]const u8 = null,
     zig_lib_dir: ?[]const u8 = null,
+    /// `--zig`: the release of the history to judge against.
+    zig: ?[]const u8 = null,
     format: report.Format = .text,
     summary: bool = false,
     only: check.Only = .{},
@@ -714,9 +768,15 @@ fn whole(run: Run) Command {
     if (run.check and run.update_baseline) return .{ .usage_error = "--check reads the baseline and --update-baseline writes it: give one" };
     if (run.raise and !run.update_baseline) return .{ .usage_error = "--raise goes with --update-baseline: it lets the baseline hold more than it did" };
     if (run.dry_run and (run.check or run.update_baseline)) return .{ .usage_error = "--dry-run writes and reports nothing, so it does not go with --check or --update-baseline" };
-    if (run.update_baseline and (run.only.prefix != null or run.only.removed_by != null or run.diff != null))
-        return .{ .usage_error = "--update-baseline writes all a file has: it does not go with --only, --removed-by or --diff" };
+    if (narrowedBaseline(run)) return .{ .usage_error = "--update-baseline writes all a file has: it does not go with --only, --removed-by or --diff" };
+    if (run.zig != null and (run.fix or run.update_baseline))
+        return .{ .usage_error = "--zig judges against a release other than the standard library read: --fix and --update-baseline go with that Zig installed" };
     return .{ .run = run };
+}
+
+/// Whether `run` writes the baseline from less than all a file has.
+fn narrowedBaseline(run: Run) bool {
+    return run.update_baseline and (run.only.prefix != null or run.only.removed_by != null or run.diff != null);
 }
 
 /// Sets in `run` what `arg` asks for, if it is an option that takes no
@@ -780,7 +840,7 @@ fn setAsk(arena: std.mem.Allocator, ask: *Ask, which: Asked, option: Valued, val
             ask.format = std.meta.stringToEnum(query.ListFormat, value) orelse
                 return try arena.print("list's --format takes text, md or json, not '{s}'", .{value});
         },
-        .exclude, .only, .removed_by, .diff => return try arena.print("{s} is an option of a check, not of {t}", .{ option.flag(), which }),
+        .exclude, .only, .removed_by, .diff, .zig => return try arena.print("{s} is an option of a check, not of {t}", .{ option.flag(), which }),
     }
     return null;
 }
@@ -799,6 +859,7 @@ fn set(arena: std.mem.Allocator, run: *Run, excludes: *std.ArrayList([]const u8)
         .removed_by => run.only.removed_by = check.parseVersion(value) orelse
             return try arena.print("--removed-by takes a Zig version such as 0.18.0, not '{s}'", .{value}),
         .diff => run.diff = value,
+        .zig => run.zig = value,
     }
     return null;
 }
@@ -812,6 +873,7 @@ const Valued = enum {
     only,
     removed_by,
     diff,
+    zig,
 
     fn flag(option: Valued) []const u8 {
         return switch (option) {
@@ -822,6 +884,7 @@ const Valued = enum {
             .only => "--only",
             .removed_by => "--removed-by",
             .diff => "--diff",
+            .zig => "--zig",
         };
     }
 
@@ -835,6 +898,7 @@ const Valued = enum {
             .only => "--only needs a name, such as std.mem",
             .removed_by => "--removed-by needs a Zig version, such as 0.18.0",
             .diff => "--diff needs a commit: HEAD, origin/main, a hash",
+            .zig => "--zig needs a Zig release, such as 0.16.0",
         };
     }
 };
@@ -1850,4 +1914,46 @@ test {
     _ = @import("walk.zig");
     _ = @import("world.zig");
     _ = @import("zig_env.zig");
+}
+
+test "--zig: judged against a release of the history and said so; one it lacks is exit 2 naming those it has" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data =
+        \\const std = @import("std");
+        \\pub fn f(s: []const u8) usize {
+        \\    _ = std.mem.split(u8, s, ",");
+        \\    return std.mem.indexOf(u8, s, "x") orelse 0;
+        \\}
+        \\
+    });
+    // 0.12.0 had split, deprecated, and indexOf unmarked.
+    const old = try runIn(gpa, io, tmp.dir, &.{ "--zig", "0.12.0", "a.zig" });
+    defer old.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, old.term);
+    try std.testing.expectEqualStrings("a.zig:3:17: deprecated: std.mem.split, use std.mem.splitSequence\n", old.stdout);
+    try std.testing.expect(std.mem.startsWith(u8, old.stderr, "zigdep: judging against Zig 0.12.0 as zigdep's history has it, reading the std of Zig "));
+
+    // 0.16.0 had split gone and indexOf deprecated; JSON names the release.
+    const json = try runIn(gpa, io, tmp.dir, &.{ "--zig", "0.16.0", "--format", "json", "--summary", "a.zig" });
+    defer json.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, json.stdout, "\"rule\":\"removed\",\"item\":\"std.mem.split\"") != null);
+    try std.testing.expect(std.mem.find(u8, json.stdout, "\"item\":\"std.mem.indexOf\"") != null);
+    try std.testing.expect(std.mem.find(u8, json.stdout, "\"zig\":\"0.16.0\"") != null);
+    // --summary says it in place of the line of its own.
+    try std.testing.expect(std.mem.startsWith(u8, json.stderr, "zigdep: checked 1 file against Zig 0.16.0 as zigdep's history has it, reading the std of Zig "));
+
+    const none = try runIn(gpa, io, tmp.dir, &.{ "--zig", "9.9.9", "a.zig" });
+    defer none.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, none.term);
+    try std.testing.expectEqualStrings("", none.stdout);
+    try std.testing.expect(std.mem.find(u8, none.stderr, "--zig 9.9.9: the history this zigdep embeds has no such release. It has 0.11.0, 0.12.0, ") != null);
+    try std.testing.expect(std.mem.find(u8, none.stderr, "--zig-lib-dir") != null);
+
+    const fixing = try runIn(gpa, io, tmp.dir, &.{ "--zig", "0.16.0", "--fix", "a.zig" });
+    defer fixing.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, fixing.term);
+    try std.testing.expect(std.mem.startsWith(u8, fixing.stderr, "zigdep: --zig judges against a release other than the standard library read"));
 }

@@ -88,10 +88,16 @@ pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayL
         const row = for (builtins) |row| {
             if (std.mem.eql(u8, row.name, name)) break row;
         } else continue;
-        // Asked only now: most files use none of them.
-        const list = try world.index.sourceText(list_path) orelse return;
-        var quoted: [32]u8 = undefined;
-        if (std.mem.find(u8, list, std.mem.print(&quoted, "\"{s}\"", .{name}) catch continue) != null) continue;
+        if (world.target != null) {
+            // Judged against a release with `--zig`: gone by it or not.
+            const zig = world.judgedVersion() orelse continue;
+            if (zig.order(std.SemanticVersion.parse(row.gone.release) catch unreachable) == .lt) continue;
+        } else {
+            // Asked only now: most files use none of them.
+            const list = try world.index.sourceText(list_path) orelse return;
+            var quoted: [32]u8 = undefined;
+            if (std.mem.find(u8, list, std.mem.print(&quoted, "\"{s}\"", .{name}) catch continue) != null) continue;
+        }
         try out.append(arena, .{
             .offset = tree.tokenStart(token),
             .kind = .removed,
@@ -105,8 +111,12 @@ pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayL
 }
 
 /// Appends a `removed` finding for each `void{}` in `tree`: it still
-/// parses, as any `T{}` does, and no longer compiles.
-pub fn checkVoid(arena: Allocator, tree: *const Ast, out: *std.ArrayList(Finding)) Allocator.Error!void {
+/// parses, as any `T{}` does, and no longer compiles. None when the Zig
+/// judged against is known to be older than the one that removed it.
+pub fn checkVoid(arena: Allocator, tree: *const Ast, world: *const World, out: *std.ArrayList(Finding)) Allocator.Error!void {
+    if (world.judgedVersion()) |zig| {
+        if (zig.order(std.SemanticVersion.parse(Syntax.void_init.gone().release) catch unreachable) == .lt) return;
+    }
     var buffer: [2]Ast.Node.Index = undefined;
     for (0..tree.nodes.len) |n| {
         const node: Ast.Node.Index = @fromBackingInt(@intCast(n));

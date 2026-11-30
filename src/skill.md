@@ -257,6 +257,9 @@ pub fn label(gpa: std.mem.Allocator, buf: []u8, name: []const u8) ![]u8 {
 On a large tree take a part at a time: `--only std.mem` narrows a run,
 and a `--fix`, to one name and what is under it, and `--removed-by
 0.18.0` to what std says is gone by that Zig, which is what to do first.
+`--zig <release>` judges the code against a release zigdep's history
+has, without that Zig installed: `zigdep --zig 0.16.0 .` is what this
+code looks like to 0.16.0. It is no `--fix`: fix with that Zig.
 
 ### allow
 

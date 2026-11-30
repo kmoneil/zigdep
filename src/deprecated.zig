@@ -434,6 +434,13 @@ const Walker = struct {
     /// typo or the file's own, and is not reported. Says whether there was
     /// one.
     fn reportRemoved(w: *Walker, node: Node.Index, site: Node.Index, path: Path) Index.Error!bool {
+        // With `--zig`, a name this std has and the release judged against
+        // does not.
+        for (path.decls[path.bound..], path.bound..) |id, i| {
+            const gone = try w.world.goneAt(id) orelse continue;
+            try w.addGone(path.tokens[i - path.bound], try w.writtenTo(path, i + 1), gone, (try w.world.history()).?.table);
+            return true;
+        }
         for (path.decls[path.bound..], path.bound..) |id, i| {
             const marker = try w.world.tombstone(id) orelse continue;
             const item = try w.writtenTo(path, i + 1);
@@ -460,11 +467,37 @@ const Walker = struct {
             var item: std.ArrayList(u8) = .empty;
             try item.appendSlice(w.arena, base);
             for (names[0..length]) |token| try item.print(w.arena, ".{s}", .{index_zig.identifier(w.tree, token)});
+            if (try w.reportAtTarget(names[0], item.items)) |reported| return reported;
             const gone = history.goneBy(past.table, item.items, past.release) orelse continue;
             try w.addGone(names[0], item.items, gone, past.table);
             return true;
         }
         return false;
+    }
+
+    /// With `--zig`, for `item`, a std path this std does not have that
+    /// the release judged against does: a finding at `token` when it was
+    /// deprecated there or a compile error, and whether there was one.
+    /// Null when there is no target, or it does not have `item`.
+    fn reportAtTarget(w: *Walker, token: Ast.TokenIndex, item: []const u8) Allocator.Error!?bool {
+        const said = w.world.pathAtTarget(item) orelse return null;
+        if (w.world.markerAt(said, .tombstone)) |marker| {
+            const message = if (marker.replacement) |use|
+                try w.arena.print("{s}, use {s}", .{ item, use })
+            else if (marker.reason) |reason|
+                try w.arena.print("{s}: {s}", .{ item, reason })
+            else
+                item;
+            try w.addRemoved(token, item, message, marker.replacement);
+            return true;
+        }
+        const marker = w.world.markerAt(said, .deprecated) orelse return false;
+        const deprecation: World.Deprecation = .{
+            .marker = marker,
+            .replacement = if (marker.replacement) |text| .{ .text = text, .resolved = .none } else null,
+        };
+        try w.add(token, item, item, deprecation, .exact, .{ .left = .not_read });
+        return true;
     }
 
     /// The names of the field accesses that go on from the path at `site`
@@ -511,7 +544,10 @@ const Walker = struct {
     /// gone as `gone` says, at `token`.
     fn addGone(w: *Walker, token: Ast.TokenIndex, item: []const u8, gone: history.Gone, table: history.Table) Index.Error!void {
         var message: std.ArrayList(u8) = .empty;
-        try message.print(w.arena, "{s} was removed in {s}", .{ item, table.releases[gone.release] });
+        if (gone.release == table.releases.len) {
+            // A std newer than the history: it went after the newest.
+            try message.print(w.arena, "{s} was removed after {s}", .{ item, table.releases[table.releases.len - 1] });
+        } else try message.print(w.arena, "{s} was removed in {s}", .{ item, table.releases[gone.release] });
         if (gone.since) |since| try message.print(w.arena, " (deprecated since {s})", .{table.releases[since]});
         const use: ?[]const u8 = if (gone.use) |u| try w.followed(try w.arena.print("{s}{s}", .{ u, gone.use_rest }), table) else null;
         if (use) |u| {
@@ -568,8 +604,10 @@ const Walker = struct {
     fn sinceOf(w: *Walker, item: []const u8) Allocator.Error!?[]const u8 {
         const past = try w.world.history() orelse return null;
         const entry = past.table.find(item) orelse return null;
+        // A std newer than the history is as its newest release, here.
+        const release = @min(past.release, past.table.releases.len - 1);
         for (entry.spans) |span| {
-            if (span.first > past.release or span.last < past.release) continue;
+            if (span.first > release or span.last < release) continue;
             return past.table.releases[span.since orelse return null];
         }
         return null;

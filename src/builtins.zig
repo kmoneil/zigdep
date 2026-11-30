@@ -97,6 +97,22 @@ pub const Known = struct {
         }
         return known;
     }
+
+    /// Which rows hold for Zig `version`, judged against with `--zig`, for
+    /// code read with the std `index` is over: a row holds when that std
+    /// has the builtin and `version` is the one that deprecated it, or
+    /// later. None does when the version is not known.
+    pub fn readAt(index: *Index, version: ?std.SemanticVersion) Index.Error!Known {
+        var known: Known = .{};
+        const zig = version orelse return known;
+        const list = try index.sourceText(list_path) orelse return known;
+        const render = try index.sourceText(render_path) orelse "";
+        for (table, &known.held) |row, *held| {
+            if (!lists(list, row.name) or zig.order(row.since) == .lt) continue;
+            held.* = .{ .fmt = row.fmt != null and lists(render, row.name) };
+        }
+        return known;
+    }
 };
 
 /// Whether the std `index` is over lists the builtin function `name`.

@@ -99,7 +99,8 @@ had is a typo or the code's own, and is left to the compiler.
 zigdep [--exclude <path>]... [--format <format>] [--summary]
        [--only <name>] [--removed-by <version>] [--diff <ref>]
        [--fix [--dry-run]] [--check | --update-baseline [--raise]]
-       [--zig-exe <path> | --zig-lib-dir <dir>] <path>...
+       [--zig-exe <path> | --zig-lib-dir <dir>] [--zig <version>]
+       <path>...
 zigdep list [--format text|md|json] [<name>]
 zigdep explain <name>...
 zigdep skill [<topic>... | --all | --install <dir>]
@@ -112,6 +113,24 @@ files, skipping hidden files and directories, `zig-out` and `zig-pkg`.
 The standard library read is the one the `zig` on the PATH says it has
 (`zig env`). `--zig-exe` asks another zig; `--zig-lib-dir`, or `ZIG_LIB_DIR`
 in the environment, names the directory that holds `std/` and asks none.
+
+`--zig 0.16.0` judges the code against a release of the history zigdep
+embeds rather than the standard library read: what that release
+deprecated, what it no longer had, and what was there then that the std
+read has lost. The std read still says what each name in the code is, so
+it is "what does this code look like to Zig 0.16.0" without that Zig
+installed, and once a zigdep knows a newer release, `--zig` with it is the
+upgrade's to-do list. What the history does not hold is as the std read
+marks it: fields and enum tags, and the `builtin` module. A name newer
+than the release is judged as the std read has it, and `--fix` and
+`--update-baseline` are for the Zig installed, so do not go with it. The
+run says on stderr which release it judged against, as `--summary` and
+JSON's `zig` do. A release the history lacks is exit 2, naming those it
+has.
+
+A std newer than every release the history has (a master build, its
+version asked of its zig) is judged as it is, and a name the newest release had that it lacks is
+`removed after` that release.
 
 `--format github` writes the reports as GitHub Actions annotations, and
 `--format json` as one array; [docs/output.md](docs/output.md) lists its

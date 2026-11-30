@@ -292,8 +292,34 @@ pub fn releaseOf(table: Table, version: ?std.SemanticVersion) ?u8 {
     return found;
 }
 
+/// Whether `version` is newer than every release `table` has: a std of a
+/// Zig released, or built, after this zigdep. What the newest release has
+/// and that std does not went after it.
+pub fn newerThanAll(table: Table, version: ?std.SemanticVersion) bool {
+    const v = version orelse return false;
+    const newest = std.SemanticVersion.parse(table.releases[table.releases.len - 1]) catch return false;
+    return newest.order(.{ .major = v.major, .minor = v.minor, .patch = v.patch }) == .lt;
+}
+
+/// The span of `entry` that has release `release`, if one does.
+pub fn spanAt(entry: Entry, release: u8) ?Span {
+    for (entry.spans) |span| {
+        if (span.first <= release and release <= span.last) return span;
+    }
+    return null;
+}
+
+/// The release of `table` that `version` names exactly, if it has it.
+pub fn releaseNamed(table: Table, version: []const u8) ?u8 {
+    for (table.releases, 0..) |name, i| {
+        if (std.mem.eql(u8, name, version)) return @intCast(i);
+    }
+    return null;
+}
+
 /// A path that release `target` no longer has, as the history says: when
-/// it went, and what to use.
+/// it went, and what to use. `target` may be one past the newest release,
+/// for a std newer than all of them: `release` is then that too.
 pub const Gone = struct {
     /// The first release without it.
     release: u8,
@@ -346,6 +372,21 @@ test "releaseOf and goneBy: what a release no longer has, from when, and what to
     // Gone between two spans of it.
     try std.testing.expectEqual(1, goneBy(table, "std.x.back", 1).?.release);
     try std.testing.expectEqual(null, goneBy(table, "std.nothing", 3));
+    // A std newer than every release: what the newest had went after it.
+    try std.testing.expectEqual(4, goneBy(table, "std.mem.find", 4).?.release);
+    try std.testing.expectEqual(3, goneBy(table, "std.mem.split", 4).?.release);
+}
+
+test "newerThanAll, spanAt and releaseNamed" {
+    const table = sample();
+    try std.testing.expect(newerThanAll(table, .{ .major = 0, .minor = 15, .patch = 0, .pre = "dev.1" }));
+    try std.testing.expect(!newerThanAll(table, .{ .major = 0, .minor = 14, .patch = 0 }));
+    try std.testing.expect(!newerThanAll(table, null));
+    const split = table.find("std.mem.split").?;
+    try std.testing.expectEqual(1, spanAt(split, 1).?.since.?);
+    try std.testing.expectEqual(null, spanAt(split, 3));
+    try std.testing.expectEqual(2, releaseNamed(table, "0.13.0").?);
+    try std.testing.expectEqual(null, releaseNamed(table, "0.13"));
 }
 
 /// Writes what `table` holds of `path` as a line of `zigdep explain`:

@@ -15,7 +15,9 @@ The Zig is the one whose standard library was read. A clean run against
 another Zig than the one that builds the code says nothing about the code,
 so the line names it. A standard library named by `--zig-lib-dir` or
 `ZIG_LIB_DIR` has no version to give, and the line says `against the std in
-<dir>`.
+<dir>`. With `--zig`, it names that release first: `against Zig 0.16.0 as
+zigdep's history has it, reading the std of Zig 0.17.1 (/usr/lib/zig/std)`,
+and a run without `--summary` says the same on a line of its own.
 
 ## Text
 
@@ -68,9 +70,12 @@ is `null`.
   to write the new path from.
 - `message`: the report's text, as the text form has it after the rule.
 - `hint`: the second line of the text form, or `null`.
+- `zig`: the Zig release the code was judged against: the one `--zig`
+  names, or else that of the standard library read, or `null` when that is
+  not known (`--zig-lib-dir`).
 
 ```json
 [
-{"path":"build.zig","line":9,"column":26,"rule":"deprecated","item":"std.builtin.OptimizeMode","replacement":"std.lang.Optimize","removal":{"when":"after","version":"0.18.0"},"since":null,"confidence":"exact","message":"std.builtin.OptimizeMode, use std.lang.Optimize","hint":"to be removed after 0.18.0"}
+{"path":"build.zig","line":9,"column":26,"rule":"deprecated","item":"std.builtin.OptimizeMode","replacement":"std.lang.Optimize","removal":{"when":"after","version":"0.18.0"},"since":null,"confidence":"exact","message":"std.builtin.OptimizeMode, use std.lang.Optimize","hint":"to be removed after 0.18.0","zig":"0.17.1"}
 ]
 ```

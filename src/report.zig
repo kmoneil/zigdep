@@ -86,6 +86,9 @@ pub const Finding = struct {
         /// The name is gone from this Zig: the history says what replaced
         /// it, and what replaced it is seldom the same declaration.
         removed,
+        /// The name is not in the standard library read: `--zig` judged
+        /// it against a release that has it.
+        not_read,
 
         pub fn text(left: Left) []const u8 {
             return switch (left) {
@@ -95,6 +98,7 @@ pub const Finding = struct {
                 .not_a_rename => "not a rename",
                 .no_name_in_scope => "no name in scope for the new path",
                 .removed => "gone from this Zig",
+                .not_read => "not in the standard library read",
             };
         }
     };
@@ -190,6 +194,8 @@ const Entry = struct {
     fixable: bool = false,
     message: []const u8,
     hint: ?[]const u8 = null,
+    /// The Zig release the code was judged against, when known.
+    zig: ?[]const u8 = null,
 };
 
 /// Writes every report of a run in one format, and counts them. Call
@@ -200,6 +206,9 @@ pub const Out = struct {
     format: Format,
     count: usize = 0,
     tally: Tally = .{},
+    /// The Zig release the code is judged against, for JSON: `--zig`'s,
+    /// or that of the std read, when known.
+    zig: ?[]const u8 = null,
 
     pub fn init(w: *Writer, format: Format) Out {
         return .{ .w = w, .format = format };
@@ -233,6 +242,7 @@ pub const Out = struct {
             .fixable = f.fix != null,
             .message = f.message,
             .hint = f.hint,
+            .zig = out.zig,
         });
     }
 
@@ -255,6 +265,7 @@ pub const Out = struct {
             .rule = "error",
             .message = message.written(),
             .hint = hint,
+            .zig = out.zig,
         });
     }
 
@@ -380,15 +391,15 @@ test "Out: github workflow commands, escaped" {
 test "Out: one JSON array, an object per report" {
     try expectFormat(.json, "src/a.zig", sample,
         \\[
-        \\{"path":"src/a.zig","line":1,"column":19,"rule":"deprecated","item":"std.mem.indexOf","replacement":"std.mem.find","removal":null,"since":null,"confidence":"exact","fixable":true,"message":"std.mem.indexOf, use std.mem.find","hint":null},
-        \\{"path":"src/a.zig","line":2,"column":14,"rule":"deprecated","item":"std.Mode","replacement":null,"removal":{"when":"after","version":"0.18.0"},"since":null,"confidence":"exact","fixable":false,"message":"std.Mode: 100% gone, soon","hint":"to be removed after 0.18.0"},
-        \\{"path":"src/a.zig","line":1,"column":1,"rule":"allow","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"fixable":false,"message":"names no rule, so it suppresses nothing","hint":"write it, then"}
+        \\{"path":"src/a.zig","line":1,"column":19,"rule":"deprecated","item":"std.mem.indexOf","replacement":"std.mem.find","removal":null,"since":null,"confidence":"exact","fixable":true,"message":"std.mem.indexOf, use std.mem.find","hint":null,"zig":null},
+        \\{"path":"src/a.zig","line":2,"column":14,"rule":"deprecated","item":"std.Mode","replacement":null,"removal":{"when":"after","version":"0.18.0"},"since":null,"confidence":"exact","fixable":false,"message":"std.Mode: 100% gone, soon","hint":"to be removed after 0.18.0","zig":null},
+        \\{"path":"src/a.zig","line":1,"column":1,"rule":"allow","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"fixable":false,"message":"names no rule, so it suppresses nothing","hint":"write it, then","zig":null}
         \\]
         \\
     );
     try expectFormat(.json, "src/bad.zig", "fn f( {}\n",
         \\[
-        \\{"path":"src/bad.zig","line":1,"column":7,"rule":"error","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"fixable":false,"message":"expected type expression, found '{'","hint":null}
+        \\{"path":"src/bad.zig","line":1,"column":7,"rule":"error","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"fixable":false,"message":"expected type expression, found '{'","hint":null,"zig":null}
         \\]
         \\
     );

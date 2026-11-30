@@ -217,7 +217,7 @@ pub fn findings(arena: Allocator, tree: *const Ast, world: *World) Index.Error![
     try deprecated.check(arena, tree, world, &all);
     try builtins.check(arena, tree, world, &all);
     try language.check(arena, tree, world, &all);
-    try language.checkVoid(arena, tree, &all);
+    try language.checkVoid(arena, tree, world, &all);
     return keep(arena, tree.source, all.items);
 }
 
@@ -419,4 +419,76 @@ test "parseVersion: three parts, or two" {
     try std.testing.expectEqual(null, parseVersion("next"));
     try std.testing.expectEqual(null, parseVersion("18"));
     try std.testing.expectEqual(null, parseVersion(""));
+}
+
+/// `checkSource`'s output for `source` against a small std and a made-up
+/// history of two releases, judged against release `target` of it, or,
+/// with none, as a std newer than both.
+fn expectJudged(target: ?u8, source: [:0]const u8, expected: []const u8) !void {
+    const history_zig = @import("history.zig");
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text =
+        \\/// Deprecated in favor of `find`.
+        \\pub const indexOf = find;
+        \\pub fn find() void {}
+        \\
+    }} });
+    defer index.deinit();
+    const S = struct {
+        const both = [_]history_zig.Span{.{ .first = 0, .last = 1 }};
+        const new = [_]history_zig.Span{.{ .first = 1, .last = 1 }};
+        const index_of = [_]history_zig.Span{.{ .first = 0, .last = 1, .since = 1, .class = .deprecated, .replacement = "std.find" }};
+        const old = [_]history_zig.Span{.{ .first = 0, .last = 0, .since = 0, .class = .deprecated, .replacement = "std.find" }};
+    };
+    const table: history_zig.Table = .{ .releases = &.{ "0.1.0", "0.2.0" }, .entries = &.{
+        .{ .path = "std.find", .spans = &S.new },
+        .{ .path = "std.gone", .spans = &S.both },
+        .{ .path = "std.indexOf", .spans = &S.index_of },
+        .{ .path = "std.old", .spans = &S.old },
+    } };
+    var world = (try World.init(arena_state.allocator(), &index, null)).?;
+    if (target) |release| world.judgeAgainst(table, release) else world.past = .{ .found = .{ .table = table, .release = 2 } };
+    var buffer: Writer.Allocating = .init(gpa);
+    defer buffer.deinit();
+    var out: report.Out = .init(&buffer.writer, .text);
+    _ = try checkSource(gpa, "a.zig", source, &world, .{}, &out);
+    try std.testing.expectEqualStrings(expected, buffer.written());
+}
+
+test "--zig: what a release of the history has, read with another std" {
+    const source =
+        \\const std = @import("std");
+        \\fn f() void {
+        \\    std.indexOf();
+        \\    std.old();
+        \\    std.find();
+        \\}
+        \\
+    ;
+    // 0.1.0 had indexOf unmarked and old deprecated; find is younger, and
+    // is said of as this std has it.
+    try expectJudged(0, source,
+        \\a.zig:4:9: deprecated: std.old, use std.find
+        \\
+    );
+    try expectJudged(1, source,
+        \\a.zig:3:9: deprecated: std.indexOf, use std.find
+        \\a.zig:4:9: removed: std.old was removed in 0.2.0 (deprecated since 0.1.0), use std.find
+        \\
+    );
+}
+
+test "a std newer than the history: what its newest had and this std does not went after it" {
+    try expectJudged(null,
+        \\const std = @import("std");
+        \\fn f() void {
+        \\    std.gone();
+        \\}
+        \\
+    ,
+        \\a.zig:3:9: removed: std.gone was removed after 0.2.0
+        \\
+    );
 }
