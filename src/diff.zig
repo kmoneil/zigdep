@@ -2,10 +2,11 @@
 //! that a run reports only what is on them.
 //!
 //! The change is from the commit to the work tree, uncommitted edits
-//! included, as `git diff <ref>` shows it, with renames found: a file that
-//! moved has only the lines it changed. A file git does not track, and
-//! does not ignore, is new: every line of it is changed. One git ignores
-//! has none.
+//! included, as `git diff <ref>` shows it, with renames found: a file
+//! that moved has only the lines it changed. For `<ref>...` the commit is
+//! where HEAD left `<ref>`, as git's three dots mean. A file git does not
+//! track, and does not ignore, is new: every line of it is changed. One
+//! git ignores has none.
 //!
 //! An allow comment the change deleted leaves the line it excused as it
 //! was, and what is on that line is now reported: so that line is changed
@@ -92,20 +93,10 @@ fn slashed(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
 /// why on stderr, when git cannot say: there is no git, the current
 /// directory is not in a work tree, or `ref` is not a commit.
 pub fn since(arena: Allocator, io: Io, ref: []const u8) !?Changes {
-    const inside = try git(arena, io, &.{ "git", "rev-parse", "--is-inside-work-tree" }) orelse
-        return fail("--diff", "git is not there to ask what changed");
-    // In a repository's .git, git says false.
-    if (!inside.ok or !std.mem.eql(u8, std.mem.trimEnd(u8, inside.stdout, "\r\n"), "true"))
-        return fail("--diff", "the current directory is not in a git work tree");
-    const commit = try git(arena, io, &.{ "git", "rev-parse", "--verify", "--quiet", try arena.print("{s}^{{commit}}", .{ref}) }) orelse
-        return fail("--diff", "git is not there to ask what changed");
-    if (!commit.ok) {
-        std.debug.print("zigdep: --diff {s}: not a commit git knows here\n", .{ref});
-        return null;
-    }
+    if (!try inWorkTree(arena, io)) return null;
     // The commit's hash from here on: a ref that starts with `-` is not
     // read as an option.
-    const hash = std.mem.trimEnd(u8, commit.stdout, "\r\n");
+    const hash = try startOf(arena, io, ref) orelse return null;
 
     const where = try ask(arena, io, "rev-parse", &.{ "git", "rev-parse", "--show-toplevel", "--show-prefix" }) orelse return null;
     var lines = std.mem.splitScalar(u8, where, '\n');
@@ -136,6 +127,47 @@ pub fn since(arena: Allocator, io: Io, ref: []const u8) !?Changes {
     var new = std.mem.splitScalar(u8, untracked, 0);
     while (new.next()) |name| if (name.len > 0) try changes.files.put(arena, name, .all);
     return changes;
+}
+
+/// Whether the current directory is in a git work tree. False, having
+/// said why, when it is not, or there is no git.
+fn inWorkTree(arena: Allocator, io: Io) !bool {
+    const inside = try git(arena, io, &.{ "git", "rev-parse", "--is-inside-work-tree" }) orelse {
+        _ = fail("--diff", "git is not there to ask what changed");
+        return false;
+    };
+    // In a repository's .git, git says false.
+    if (inside.ok and std.mem.eql(u8, std.mem.trimEnd(u8, inside.stdout, "\r\n"), "true")) return true;
+    _ = fail("--diff", "the current directory is not in a git work tree");
+    return false;
+}
+
+/// The hash of the commit the change is from: `ref`'s, or for
+/// `origin/main...`, where HEAD left it, as git's three dots are. Null,
+/// having said why, when there is none.
+fn startOf(arena: Allocator, io: Io, ref: []const u8) !?[]const u8 {
+    const from_base = std.mem.endsWith(u8, ref, "...");
+    const hash = try commitOf(arena, io, ref, if (from_base) ref[0 .. ref.len - 3] else ref) orelse return null;
+    if (!from_base) return hash;
+    const base = try git(arena, io, &.{ "git", "merge-base", hash, "HEAD" }) orelse {
+        _ = fail("--diff", "git is not there to ask what changed");
+        return null;
+    };
+    if (base.ok) return std.mem.trimEnd(u8, base.stdout, "\r\n");
+    std.debug.print("zigdep: --diff {s}: it and HEAD have no commit in common\n", .{ref});
+    return null;
+}
+
+/// The hash of the commit `name` names, `ref` being what the command
+/// line gave. Null, having said so, when git knows no such commit.
+fn commitOf(arena: Allocator, io: Io, ref: []const u8, name: []const u8) !?[]const u8 {
+    const commit = try git(arena, io, &.{ "git", "rev-parse", "--verify", "--quiet", try arena.print("{s}^{{commit}}", .{name}) }) orelse {
+        _ = fail("--diff", "git is not there to ask what changed");
+        return null;
+    };
+    if (commit.ok) return std.mem.trimEnd(u8, commit.stdout, "\r\n");
+    std.debug.print("zigdep: --diff {s}: not a commit git knows here\n", .{ref});
+    return null;
 }
 
 fn fail(what: []const u8, why: []const u8) ?Changes {

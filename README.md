@@ -206,9 +206,10 @@ and where a name has one use too many, only its uses on changed lines are
 shown. Outside a git work tree, or with a ref git does not know, it exits
 2 and says which.
 
-`git diff origin/main` holds what `main` changed since the branch left it,
-as well as the branch's own changes. For the branch's alone, name the
-commit it left from: `--diff $(git merge-base origin/main HEAD)`.
+`--diff origin/main` holds what `main` changed since the branch left it, as
+well as the branch's own changes, as `git diff origin/main` does. For the
+branch's alone, `--diff origin/main...` compares with the commit it left
+`main` from, as git's three dots do.
 
 A use that has to stay says why, on the line above it:
 

@@ -79,7 +79,7 @@ plain rename and reports the rest (`zigdep skill fix`).
 In a tree with old uses all over it, `zigdep --diff HEAD <paths>` reports
 only what is on a line changed since the last commit, and all of a file
 git does not track yet: the uses you wrote, not those that were there.
-`--diff origin/main` covers a branch. Committing a finding does not fix
+`--diff origin/main...` covers a branch, from where it left `main`. Committing a finding does not fix
 it; it only takes it out of what `--diff HEAD` sees. `--summary` ends
 a run with a line on stderr: how many files were checked, against which
 Zig, and what was found. Check that line names the Zig the project

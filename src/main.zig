@@ -64,12 +64,12 @@ const usage =
     \\                        says is gone by this Zig: 0.18.0.
     \\  --diff <ref>          Report only what is on a line changed since this
     \\                        commit, as git diff <ref> shows it: HEAD for
-    \\                        what is not committed yet, origin/main for a
-    \\                        branch. A file git does not track, and does not
-    \\                        ignore, has every line changed. An allow comment
-    \\                        is reported when its line or the one it excuses
-    \\                        changed, and a parse error in a changed file
-    \\                        always.
+    \\                        what is not committed yet, origin/main... for a
+    \\                        branch, from where it left origin/main. A file
+    \\                        git does not track, and does not ignore, has
+    \\                        every line changed. An allow comment is reported
+    \\                        when its line or the one it excuses changed, and
+    \\                        a parse error in a changed file always.
     \\  --fix                 Rewrite each use of a name that is the same
     \\                        declaration under a new name (std.mem.indexOf
     \\                        to std.mem.find), then report what is left. On
@@ -1388,6 +1388,45 @@ test "--diff: what is on a line changed since a commit, all of a file git does n
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, nope.term);
     try std.testing.expectEqualStrings("", nope.stdout);
     try std.testing.expectEqualStrings("zigdep: --diff nope: not a commit git knows here\n", nope.stderr);
+}
+
+test "--diff ref...: only what the branch changed since it left ref" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = diffSource("\"b\"", true) });
+    try gitIn(gpa, io, tmp.dir, &.{ "init", "-q", "-b", "main", "." });
+    try commitAll(gpa, io, tmp.dir);
+    // The branch adds a use on line 7; main, after it left, changes line 3.
+    try gitIn(gpa, io, tmp.dir, &.{ "checkout", "-q", "-b", "topic" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = comptime diffSource("\"b\"", true) ++ "pub const y = std.mem.lastIndexOf;\n" });
+    try commitAll(gpa, io, tmp.dir);
+    try gitIn(gpa, io, tmp.dir, &.{ "checkout", "-q", "main" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = try std.mem.replaceOwned(u8, arena, diffSource("\"b\"", true), "' ')", "0x20)") });
+    try commitAll(gpa, io, tmp.dir);
+    try gitIn(gpa, io, tmp.dir, &.{ "checkout", "-q", "topic" });
+
+    // Against main itself, line 3 differs too: main changed it.
+    const tip = try runIn(gpa, io, tmp.dir, &.{ "--diff", "main", "a.zig" });
+    defer tip.deinit(gpa);
+    try std.testing.expectEqualStrings(
+        \\a.zig:3:23: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+        \\a.zig:8:23: deprecated: std.mem.lastIndexOf, use std.mem.findLast
+        \\
+    , tip.stdout);
+    const left = try runIn(gpa, io, tmp.dir, &.{ "--diff", "main...", "a.zig" });
+    defer left.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, left.term);
+    try std.testing.expectEqualStrings("a.zig:8:23: deprecated: std.mem.lastIndexOf, use std.mem.findLast\n", left.stdout);
+
+    const none = try runIn(gpa, io, tmp.dir, &.{ "--diff", "nope...", "a.zig" });
+    defer none.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, none.term);
+    try std.testing.expectEqualStrings("zigdep: --diff nope...: not a commit git knows here\n", none.stderr);
 }
 
 test "--diff outside a git work tree exits 2 and says so" {
