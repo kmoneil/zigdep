@@ -880,14 +880,22 @@ fn parseRun(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocato
 /// `run` as a command, or what is wrong with it as a whole.
 fn whole(run: Run) Command {
     if (run.paths.len == 0) return .{ .usage_error = "" };
-    if (run.dry_run and !run.fix) return .{ .usage_error = "--dry-run goes with --fix: it shows what --fix would write" };
+    if (dryRunWith(run)) |why| return .{ .usage_error = why };
     if (run.check and run.update_baseline) return .{ .usage_error = "--check reads the baseline and --update-baseline writes it: give one" };
     if (run.raise and !run.update_baseline) return .{ .usage_error = "--raise goes with --update-baseline: it lets the baseline hold more than it did" };
-    if (run.dry_run and (run.check or run.update_baseline)) return .{ .usage_error = "--dry-run writes and reports nothing, so it does not go with --check or --update-baseline" };
     if (narrowedBaseline(run)) return .{ .usage_error = "--update-baseline writes all a file has: it does not go with --only, --removed-by or --diff" };
     if (run.zig != null and (run.fix or run.update_baseline))
         return .{ .usage_error = "--zig judges against a release other than the standard library read: --fix and --update-baseline go with that Zig installed" };
     return .{ .run = run };
+}
+
+/// Why `--dry-run` does not go with what else `run` asks, if it does not.
+fn dryRunWith(run: Run) ?[]const u8 {
+    if (!run.dry_run) return null;
+    if (!run.fix) return "--dry-run goes with --fix: it shows what --fix would write";
+    if (run.format != .text) return "--dry-run prints a diff, not reports: --format does not go with it";
+    if (run.check or run.update_baseline) return "--dry-run writes and reports nothing, so it does not go with --check or --update-baseline";
+    return null;
 }
 
 /// Whether `run` writes the baseline from less than all a file has.
@@ -1436,6 +1444,43 @@ test "--fix rewrites the renames and reports what is left; --dry-run shows the d
     defer narrowed.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, narrowed.term);
     try std.testing.expectEqualStrings("zigdep: rewrote 0 uses in 0 files\n", narrowed.stderr);
+}
+
+test "--fix --dry-run: the diff applies, and gives what --fix writes, a file with no final line break too" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source = "const std = @import(\"std\");\nconst a = std.mem.indexOfScalar;\nconst b = std.mem.indexOf;";
+    try tmp.dir.createDirPath(io, "dry");
+    try tmp.dir.createDirPath(io, "wet");
+    try tmp.dir.writeFile(io, .{ .sub_path = "dry/a.zig", .data = source });
+    try tmp.dir.writeFile(io, .{ .sub_path = "wet/a.zig", .data = source });
+    var dry = try tmp.dir.openDir(io, "dry", .{});
+    defer dry.close(io);
+    var wet = try tmp.dir.openDir(io, "wet", .{});
+    defer wet.close(io);
+
+    const diff_run = try runIn(gpa, io, dry, &.{ "--fix", "--dry-run", "a.zig" });
+    defer diff_run.deinit(gpa);
+    try std.testing.expect(std.mem.endsWith(u8, diff_run.stdout, "+const b = std.mem.find;\n\\ No newline at end of file\n"));
+    try dry.writeFile(io, .{ .sub_path = "fix.patch", .data = diff_run.stdout });
+    try gitIn(gpa, io, dry, &.{ "apply", "fix.patch" });
+    const fix_run = try runIn(gpa, io, wet, &.{ "--fix", "a.zig" });
+    defer fix_run.deinit(gpa);
+
+    const applied = try dry.readFileAlloc(io, "a.zig", gpa, .limited(1 << 16));
+    defer gpa.free(applied);
+    const written = try wet.readFileAlloc(io, "a.zig", gpa, .limited(1 << 16));
+    defer gpa.free(written);
+    try std.testing.expectEqualStrings(written, applied);
+    try std.testing.expect(!std.mem.endsWith(u8, written, "\n"));
+
+    // A diff is no report: --format does not go with it.
+    const formatted = try runIn(gpa, io, dry, &.{ "--fix", "--dry-run", "--format", "json", "a.zig" });
+    defer formatted.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, formatted.term);
+    try std.testing.expect(std.mem.startsWith(u8, formatted.stderr, "zigdep: --dry-run prints a diff, not reports: --format does not go with it\n"));
 }
 
 test "--fix leaves a symlink as it is, says why, and exits 2" {
