@@ -58,8 +58,9 @@ const World = @import("world.zig").World;
 /// Appends a finding to `out` for each path in `tree` that uses a
 /// deprecated name. Allocated with `arena`.
 pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayList(Finding)) Index.Error!void {
-    // The file's own containers are asked about as std's are.
-    const root = try world.index.open(tree);
+    // The file's own containers are asked about as std's are, and what it
+    // imports by path is read when it has a path.
+    const root = if (world.checked_path) |path| try world.index.openAt(tree, path) else try world.index.open(tree);
     defer world.index.close(root);
     var walker: Walker = .{ .arena = arena, .tree = tree, .world = world, .out = out, .file = root };
     try walker.visit(.root, false);
@@ -109,6 +110,10 @@ const Walker = struct {
     /// The type of each expression asked about. Null while it is worked
     /// out.
     types: std.AutoHashMapUnmanaged(Node.Index, ?ContainerId) = .empty,
+    /// Whether the node being visited is in a declaration that is itself
+    /// deprecated: what it uses that is deprecated goes with it, and is not
+    /// reported, as std's own aliases use each other.
+    in_deprecated: bool = false,
 
     const Scope = std.StringHashMapUnmanaged(Binding);
 
@@ -116,6 +121,9 @@ const Walker = struct {
     /// calls: part of a path that was looked at whole from above.
     fn visit(w: *Walker, node: Node.Index, in_path: bool) Index.Error!void {
         const tree = w.tree;
+        const was = w.in_deprecated;
+        defer w.in_deprecated = was;
+        if (try w.declaresDeprecated(node)) w.in_deprecated = true;
         try w.checkResults(node);
         if (try w.visitScope(node)) return;
         const tag = tree.nodeTag(node);
@@ -279,17 +287,23 @@ const Walker = struct {
                 // `std.ArrayList(u8)`: the container the function returns.
                 return w.pathOf(tree.fullCall(&buffer, node).?.ast.fn_expr);
             },
-            .builtin_call_two, .builtin_call_two_comma => {
-                if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@import")) return null;
-                var buffer: [2]Node.Index = undefined;
-                const params = tree.builtinCallParams(&buffer, node).?;
-                if (params.len != 1 or tree.nodeTag(params[0]) != .string_literal) return null;
-                const literal = tree.tokenSlice(tree.nodeMainToken(params[0]));
-                const name = literal[1 .. literal.len - 1];
-                return .{ .root = name, .container = try w.world.root(name) orelse return null };
-            },
+            .builtin_call_two, .builtin_call_two_comma => return w.importOf(node),
             else => return null,
         }
+    }
+
+    /// The path `@import("name")` at `node` starts: a module, or a file of
+    /// the project beside this one. Null for another builtin call.
+    fn importOf(w: *Walker, node: Node.Index) Index.Error!?Path {
+        const tree = w.tree;
+        if (!std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "@import")) return null;
+        var buffer: [2]Node.Index = undefined;
+        const params = tree.builtinCallParams(&buffer, node).?;
+        if (params.len != 1 or tree.nodeTag(params[0]) != .string_literal) return null;
+        const literal = tree.tokenSlice(tree.nodeMainToken(params[0]));
+        const name = literal[1 .. literal.len - 1];
+        if (std.mem.endsWith(u8, name, ".zig")) return .{ .root = name, .container = try w.world.index.importedFrom(w.file, name) orelse return null };
+        return .{ .root = name, .container = try w.world.root(name) orelse return null };
     }
 
     /// What the `const` declared at `declared` is bound to: its
@@ -335,6 +349,8 @@ const Walker = struct {
     /// A finding for the path `node` is, if a name written in it is
     /// deprecated.
     fn report(w: *Walker, node: Node.Index) Index.Error!void {
+        const base = w.baseOf(node);
+        if (w.tree.nodeTag(base) == .identifier and try w.reportOwn(base)) return;
         var site: Node.Index = undefined;
         const path = try w.resolvedAt(node, &site) orelse return;
         if (try w.reportRemoved(node, site, path)) return;
@@ -359,6 +375,56 @@ const Walker = struct {
 
         const item = try w.writtenTo(path, said + 1);
         try w.add(path.tokens[at - path.bound], item, item, deprecation, .exact, try w.rewrite(path, said, site, deprecation));
+    }
+
+    /// A finding for `node`, a name declared in this file, when it is
+    /// marked deprecated: a project's own, used in the file that declares
+    /// it. Says whether there was one.
+    fn reportOwn(w: *Walker, node: Node.Index) Index.Error!bool {
+        const tree = w.tree;
+        const token = tree.nodeMainToken(node);
+        const name = index_zig.identifier(tree, token);
+        // A parameter or a capture of that name is no declaration.
+        if (w.lookup(name)) |binding| if (binding != .declared) return false;
+        const found = w.world.index.lookup(w.here(), name) orelse return false;
+        const deprecation = try w.world.deprecation(found) orelse return false;
+        try w.add(token, name, name, deprecation, .exact, .{ .left = .not_a_rename });
+        return true;
+    }
+
+    /// The name a path or a call starts at: `oldName` of `oldName()`, `a`
+    /// of `a.b.c`.
+    fn baseOf(w: *const Walker, node: Node.Index) Node.Index {
+        const tree = w.tree;
+        var at = node;
+        while (true) {
+            at = switch (tree.nodeTag(at)) {
+                .field_access, .grouped_expression => tree.nodeData(at).node_and_token[0],
+                .call, .call_comma, .call_one, .call_one_comma => callee: {
+                    var buffer: [1]Node.Index = undefined;
+                    break :callee tree.fullCall(&buffer, at).?.ast.fn_expr;
+                },
+                else => return at,
+            };
+        }
+    }
+
+    /// Whether `node` declares a member of the container around it that
+    /// is marked deprecated.
+    fn declaresDeprecated(w: *Walker, node: Node.Index) Index.Error!bool {
+        const tree = w.tree;
+        var buffer: [1]Node.Index = undefined;
+        const name_token = if (tree.fullVarDecl(node)) |var_decl|
+            var_decl.ast.mut_token + 1
+        else if (tree.nodeTag(node) == .fn_decl)
+            tree.fullFnProto(&buffer, node).?.name_token orelse return false
+        else
+            return false;
+        if (w.inside.items.len == 0) return false;
+        const index = w.world.index;
+        const found = index.member(w.here(), index_zig.identifier(tree, name_token)) orelse return false;
+        if (index.decl(found).node != node) return false;
+        return try w.world.deprecation(found) != null;
     }
 
     /// A `removed` finding for the path `node` is, if it uses a name this
@@ -433,8 +499,11 @@ const Walker = struct {
     /// `std.mem.indexOf` for 1.
     fn writtenTo(w: *Walker, path: Path, count: usize) Allocator.Error![]const u8 {
         var text: std.ArrayList(u8) = .empty;
-        try text.appendSlice(w.arena, path.root);
-        for (path.decls[0..count]) |id| try text.print(w.arena, ".{s}", .{w.world.index.decl(id).name});
+        // A file of the project: its names, and which file.
+        const in_file = std.mem.endsWith(u8, path.root, ".zig");
+        if (!in_file) try text.appendSlice(w.arena, path.root);
+        for (path.decls[0..count], 0..) |id, i| try text.print(w.arena, "{s}{s}", .{ if (in_file and i == 0) "" else ".", w.world.index.decl(id).name });
+        if (in_file and count > 0) try text.print(w.arena, " ({s})", .{w.world.index.fileOf(path.decls[0]).path});
         return text.items;
     }
 
@@ -546,6 +615,7 @@ const Walker = struct {
     /// Appends the finding for `item`, deprecated as `deprecation` says, at
     /// `token`. `said` is `item` as the message names it.
     fn add(w: *Walker, token: Ast.TokenIndex, item: []const u8, said: []const u8, deprecation: World.Deprecation, confidence: Confidence, rewritten: Rewrite) Allocator.Error!void {
+        if (w.in_deprecated) return;
         const message = if (deprecation.replacement) |replacement|
             try w.arena.print("{s}, use {s}", .{ said, replacement.text })
         else if (deprecation.marker.reason) |reason|
@@ -770,6 +840,7 @@ const Walker = struct {
     /// A finding for `node`, `T{}` or `.{}` of type `expected`, when the
     /// overlay says default initialization of it is deprecated.
     fn checkDefault(w: *Walker, node: Node.Index, expected: ContainerId, confidence: Confidence) Index.Error!void {
+        if (w.in_deprecated) return;
         const usage = try w.world.usageOf(expected) orelse return;
         try w.out.append(w.arena, .{
             .offset = w.tree.tokenStart(w.tree.firstToken(node)),

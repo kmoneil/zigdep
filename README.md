@@ -51,6 +51,17 @@ comparison, where a decl literal does not compile at all:
 `builtin.mode == .Debug` is `removed`, use `.debug`. An `anytype`
 parameter says nothing: the options of `b.dependency` are not checked.
 
+A project's own names are held to its own doc comments the same way: what a
+checked file imports by path is read beside it, and a use of a declaration
+marked deprecated there is reported, in any file that reaches it and in the
+one that declares it, with what the comment says to use. A doc line counts
+when it starts `Deprecated` and then punctuation or `in favor of`
+(`Deprecated: use parseFast.`), or starts `DEPRECATED` or `@deprecated`, or
+says "This function is deprecated"; "Deprecated options are left out" is
+the word, not a marker. A use from inside another deprecated declaration is
+not reported: the two go together. Named imports, wired in `build.zig`, are
+not followed.
+
 Default initialization, `T{}` or `.{}`, is reported for the types std says
 are to be made with `.empty` or `.init` (a hash map, `std.enums.EnumMap`,
 `std.heap.ArenaAllocator.State`), and a deprecation std gives no word on

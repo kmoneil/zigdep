@@ -25,7 +25,12 @@ pub fn markerOf(arena: Allocator, index: *const Index, id: DeclId) Allocator.Err
         if (markers.readTombstone(message)) |marker| return marker;
     }
     if (!index.docHas(id, "deprecated")) return null;
-    return markers.read(arena, try index.doc(arena, id));
+    const doc = try index.doc(arena, id);
+    // A project marks its own as std does, or as it likes to, and uses
+    // the word as an adjective as std does not.
+    const file = index.fileOf(id);
+    if (file.in_project or file.borrowed) return markers.readProject(arena, doc);
+    return markers.read(arena, doc);
 }
 
 /// Whether a use of `id` is one to report: deprecated, or gone.

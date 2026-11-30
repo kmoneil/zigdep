@@ -148,6 +148,8 @@ pub fn main(init: std.process.Init) !u8 {
     defer std_dir.close(io);
     var index: Index = .init(gpa, .{ .dir = .{ .io = io, .dir = std_dir } });
     defer index.deinit();
+    // What a checked file imports by path is read from where it is.
+    index.project = .{ .io = io, .dir = cwd };
     // The `builtin` module is the compiler's to write: the zig that said
     // where std is, or one named. A std named by its directory alone has
     // no zig known to match it, and `builtin` is then not read.
@@ -252,6 +254,8 @@ fn checkFile(gpa: std.mem.Allocator, io: Io, target: Target, world: *World, run:
     const arena = arena_state.allocator();
     var only = only_run;
     if (target.changed) |some| only.changed = try diff.spans(arena, read, some);
+    world.checked_path = target.path;
+    defer world.checked_path = null;
     // What is checked: the file, or with --fix what it becomes.
     const source = if (run.fix) try mend(gpa, arena, io, target.path, read, world, run, &only, out, mended) else read;
     if (reports) |to| world.reported += try check.checkSource(gpa, target.path, source, world, only, to);
@@ -1388,6 +1392,76 @@ test "--diff: what is on a line changed since a commit, all of a file git does n
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, nope.term);
     try std.testing.expectEqualStrings("", nope.stdout);
     try std.testing.expectEqualStrings("zigdep: --diff nope: not a commit git knows here\n", nope.stderr);
+}
+
+test "a project's own deprecated names: across files and an import cycle, in the file itself, and not from inside another" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "src/lib");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/main.zig", .data =
+        \\const util = @import("util.zig");
+        \\const deep = @import("lib/deep.zig");
+        \\
+        \\pub fn main() void {
+        \\    util.oldName();
+        \\    util.newName();
+        \\    _ = deep.Legacy;
+        \\    util.wrapped();
+        \\}
+        \\
+    });
+    // It imports main.zig back: a cycle.
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/util.zig", .data =
+        \\const main = @import("main.zig");
+        \\
+        \\/// Deprecated: use `newName`.
+        \\pub fn oldName() void {
+        \\    newName();
+        \\}
+        \\
+        \\pub fn newName() void {}
+        \\
+        \\/// DEPRECATED: call `newName`.
+        \\pub fn wrapped() void {
+        \\    oldName();
+        \\}
+        \\
+        \\pub fn here() void {
+        \\    oldName();
+        \\}
+        \\
+        \\/// Deprecated options are left out: the word, and no marker.
+        \\pub fn flags() void {}
+        \\
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/lib/deep.zig", .data =
+        \\const util = @import("../util.zig");
+        \\
+        \\/// @deprecated use `Modern`
+        \\pub const Legacy = struct {};
+        \\pub const Modern = struct {};
+        \\
+        \\pub fn f() void {
+        \\    util.oldName();
+        \\    util.flags();
+        \\}
+        \\
+    });
+    const ran = try runIn(gpa, io, tmp.dir, &.{"src"});
+    defer ran.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, ran.term);
+    // From deep.zig, three files away; from main.zig; in util.zig itself.
+    // Not wrapped's own use of oldName: both go together.
+    try std.testing.expectEqualStrings(
+        \\src/lib/deep.zig:8:10: deprecated: oldName (src/util.zig), use newName
+        \\src/main.zig:5:10: deprecated: oldName (src/util.zig), use newName
+        \\src/main.zig:7:14: deprecated: Legacy (src/lib/deep.zig), use Modern
+        \\src/main.zig:8:10: deprecated: wrapped (src/util.zig), use newName
+        \\src/util.zig:16:5: deprecated: oldName, use newName
+        \\
+    , ran.stdout);
 }
 
 test "--diff ref...: only what the branch changed since it left ref" {

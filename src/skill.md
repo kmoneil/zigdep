@@ -275,6 +275,11 @@ An allow comment that suppresses nothing (the use is gone, there is no
 reason, it sits at the end of a line of code) is reported itself, as
 `allow`, so it cannot outlive what it excused.
 
+A project's own deprecations count too: mark one with a doc line that
+starts `Deprecated:` (or `DEPRECATED:`, `@deprecated`) and names what to
+use in backticks, and its callers, in files that import it by path, are
+told.
+
 Allow a use only when the new name cannot be written: the file is built
 with an older Zig too, or the code is generated. "It still compiles" is
 what deprecated means, and is no reason.

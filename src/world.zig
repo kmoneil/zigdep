@@ -47,6 +47,10 @@ pub const World = struct {
     /// The containers a way of using is deprecated for, as the overlay
     /// says: default initialization of them. Worked out when first asked.
     usage: ?std.AutoHashMapUnmanaged(ContainerId, overlay.Usage) = null,
+    /// The path of the file being checked, as the project's files are read
+    /// by: what it imports by path is read beside it. Null when the file is
+    /// in no directory.
+    checked_path: ?[]const u8 = null,
 
     /// The history, and the release of it the std read is.
     pub const Past = struct { table: history_zig.Table, release: u8 };

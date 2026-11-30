@@ -90,6 +90,9 @@ pub const File = struct {
     /// A file being checked, not one of the source's: its tree is the
     /// caller's, and the files it imports are not read.
     borrowed: bool = false,
+    /// A file of the project: read from `Index.project`, its path from
+    /// there, and the files it imports by path read from there too.
+    in_project: bool = false,
 };
 
 const NodeKey = struct { file: FileId, node: Node.Index };
@@ -121,6 +124,10 @@ pub const Index = struct {
     /// Read a file of an older Zig that does not parse as it is, mended
     /// (`mend.zig`): for the history, which reads every release's std.
     tolerant: bool = false,
+    /// Where a project's files are read from, by the paths they are checked
+    /// by: what a checked file imports by path is read from here. Null
+    /// when none is: a checked file's imports are then not followed.
+    project: ?struct { io: Io, dir: Io.Dir } = null,
     /// With `tolerant`, how many files parsed only once mended, and the
     /// paths of those that did not parse even then.
     mended: usize = 0,
@@ -154,6 +161,22 @@ pub const Index = struct {
         try index.files.append(arena, made);
         made.root = try index.containerAt(id, .root, null);
         return made.root;
+    }
+
+    /// `open`, for a file of the project at `path`: what it imports by path
+    /// is read from `project`, beside it.
+    pub fn openAt(index: *Index, tree: *const Ast, path: []const u8) Error!ContainerId {
+        const root = try index.open(tree);
+        const made = index.files.items[@backingInt(index.container(root).file)];
+        made.path = try index.arena_state.allocator().dupe(u8, path);
+        made.in_project = index.project != null;
+        return root;
+    }
+
+    /// What `@import(name)` in the file of `scope` gives: a module, or a
+    /// file beside it.
+    pub fn importedFrom(index: *Index, scope: ContainerId, name: []const u8) Error!?ContainerId {
+        return index.imported(scope, name);
     }
 
     /// Ends `open`: nothing of the file whose root is `root` may be asked
@@ -465,11 +488,11 @@ pub const Index = struct {
         if (!std.mem.endsWith(u8, name, ".zig")) return null;
         const in = index.files.items[@backingInt(index.container(scope).file)];
         // Its path is not one of the source's, to read a file beside.
-        if (in.borrowed) return null;
+        if (in.borrowed and !in.in_project) return null;
         const arena = index.arena_state.allocator();
         const from = in.path;
         const path = try Io.Dir.path.resolveAlloc(arena, &.{ Io.Dir.path.dirname(from) orelse ".", name });
-        const id = try index.file(path) orelse return null;
+        const id = (if (in.in_project) try index.projectFile(path) else try index.file(path)) orelse return null;
         return index.files.items[@backingInt(id)].root;
     }
 
@@ -497,20 +520,44 @@ pub const Index = struct {
     fn file(index: *Index, path: []const u8) Error!?FileId {
         if (index.by_path.get(path)) |known| return known;
         const arena = index.arena_state.allocator();
-        const gpa = index.arena_state.child_allocator;
         const key = try arena.dupe(u8, path);
         try index.by_path.put(arena, key, null);
-
         const text: [:0]const u8 = if (index.given.get(path)) |given| given else switch (index.source) {
             .memory => |files| for (files) |f| {
                 if (std.mem.eql(u8, f.path, path)) break f.text;
             } else return null,
-            .dir => |d| d.dir.readFileAllocOptions(d.io, path, arena, .limited(max_source_bytes), .of(u8), 0) catch |err| switch (err) {
-                error.OutOfMemory => |e| return e,
-                error.Canceled => |e| return e,
-                else => return null,
-            },
+            .dir => |d| try readFrom(arena, d.io, d.dir, path) orelse return null,
         };
+        return index.add(key, key, text, false);
+    }
+
+    /// The file of the project at `path`, read from `project` and parsed
+    /// the first time it is asked for. Null if there is no project, or it
+    /// cannot be read or does not parse.
+    fn projectFile(index: *Index, path: []const u8) Error!?FileId {
+        const project = index.project orelse return null;
+        const arena = index.arena_state.allocator();
+        // Kept apart from the source's paths: a project may have a std.zig.
+        const key = try arena.print("\x00{s}", .{path});
+        if (index.by_path.get(key)) |known| return known;
+        try index.by_path.put(arena, key, null);
+        const text = try readFrom(arena, project.io, project.dir, path) orelse return null;
+        return index.add(key, key[1..], text, true);
+    }
+
+    fn readFrom(arena: Allocator, io: Io, dir: Io.Dir, path: []const u8) Error!?[:0]const u8 {
+        return dir.readFileAllocOptions(io, path, arena, .limited(max_source_bytes), .of(u8), 0) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            error.Canceled => |e| return e,
+            else => return null,
+        };
+    }
+
+    /// Parses `text`, the file `key` names in `by_path`, and takes it in.
+    /// Null if it does not parse.
+    fn add(index: *Index, key: []const u8, path: []const u8, text: [:0]const u8, in_project: bool) Error!?FileId {
+        const arena = index.arena_state.allocator();
+        const gpa = index.arena_state.child_allocator;
         var tree = try Ast.parse(gpa, text, .{});
         if (tree.errors.len > 0 and index.tolerant) {
             tree.deinit(gpa);
@@ -520,14 +567,14 @@ pub const Index = struct {
         if (tree.errors.len > 0) {
             tree.deinit(gpa);
             index.unparsed += 1;
-            if (index.tolerant) try index.unreadable.append(arena, key);
+            if (index.tolerant) try index.unreadable.append(arena, path);
             return null;
         }
         const id: FileId = @fromBackingInt(@intCast(index.files.items.len));
         {
             errdefer tree.deinit(gpa);
             const made = try arena.create(File);
-            made.* = .{ .path = key, .tree = tree, .root = undefined };
+            made.* = .{ .path = path, .tree = tree, .root = undefined, .in_project = in_project };
             try index.files.append(arena, made);
         }
         const root = try index.containerAt(id, .root, null);
