@@ -7,8 +7,12 @@
     // otherwise refuses `--check` and names both releases, so a commit
     // cannot pass on one gnarl and fail on another.
     .gnarl = "0.10.0",
-    // What every file checked goes through: the walk that finds it, the
-    // check that parses it, and the child nodes asked for node by node.
+    // The plumbing every file checked goes through: the walk that finds
+    // it, the check that parses it, and the child nodes asked for node by
+    // node. The rules run per node too (deprecated.zig, builtins.zig,
+    // language.zig), but their branches are the rules themselves, so they
+    // are held to normal limits: under hot ones Walker.rewrite (14/21)
+    // would be debt in the baseline, not code to shorten. Settled in t45.
     .hot = .{
         "src/walk.zig",
         "src/check.zig",
