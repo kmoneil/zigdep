@@ -536,8 +536,7 @@ test "the catalog of a small std: paths, classes and replacements as a user writ
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     for (try entries(arena, &index, &reach)) |entry| try writeEntry(&out.writer, entry);
-    const sep = Io.Dir.path.sep_str;
-    try std.testing.expectEqualStrings("std.Io.Dir.path.resolve\tdeprecated\tstd.Io.Dir.path.resolveAlloc\twhole\t-\talias\tfs" ++ sep ++ "path.zig:2\n" ++
+    try std.testing.expectEqualStrings("std.Io.Dir.path.resolve\tdeprecated\tstd.Io.Dir.path.resolveAlloc\twhole\t-\talias\tfs/path.zig:2\n" ++
         "std.builtin\tdeprecated\tstd.lang\twhole\tafter 0.17.0\talias\tstd.zig:9\n" ++
         "std.fmt.allocMissing\tdeprecated\tstd.mem.Allocator.missing\tpart\t-\t-\tfmt.zig:6\n" ++
         "std.fmt.allocPrint\tdeprecated\tstd.mem.Allocator.print\twhole\t-\t-\tfmt.zig:4\n" ++

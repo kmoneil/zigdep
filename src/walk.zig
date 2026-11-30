@@ -4,6 +4,8 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
+const slash = @import("slash.zig");
+
 /// Appends what `arg`, relative to `base`, names to `files`: `arg` itself if
 /// it is a file, whatever its extension, or every `.zig` file under it if it
 /// is a directory, as `arg` joined with the path inside it. Hidden files
@@ -12,11 +14,11 @@ const Allocator = std.mem.Allocator;
 /// file or a directory, is not followed, as zigvet and gnarl follow none;
 /// one named as `arg` is.
 ///
-/// Each path is cleaned the way `std.Io.Dir.path.resolveAlloc` does it, on the
-/// text alone: `.`, `..` and repeated separators collapse, and on Windows
-/// every separator becomes `\`. So one file reached two ways, `zigdep .
-/// src/a.zig`, is one string, and is checked and reported once. The
-/// appended paths are allocated with `arena`.
+/// Each path is cleaned by `slash.resolve`, on the text alone: `.`, `..`
+/// and repeated separators collapse, and on Windows every separator
+/// becomes `/`. So one file reached two ways, `zigdep . src/a.zig`, is one
+/// string, and is checked and reported once, and written the same on every
+/// system. The appended paths are allocated with `arena`.
 ///
 /// Nothing that is one of `excludes`, or inside one, is listed or walked
 /// into. They must be cleaned the same way.
@@ -29,7 +31,7 @@ pub fn collect(
     files: *std.ArrayList([]const u8),
 ) !void {
     const stat = try base.statFile(io, arg, .{});
-    const root = try std.Io.Dir.path.resolveAlloc(arena, &.{arg});
+    const root = try slash.resolve(arena, &.{arg});
     if (excluded(root, excludes)) return;
     if (stat.kind != .directory) {
         try files.append(arena, root);
@@ -41,11 +43,11 @@ pub fn collect(
     defer walker.deinit();
     while (try walker.next(io)) |entry| switch (entry.kind) {
         .directory => if (!skipDir(entry.basename)) {
-            const path = try std.Io.Dir.path.resolveAlloc(arena, &.{ arg, entry.path });
+            const path = try slash.resolve(arena, &.{ arg, entry.path });
             if (!excluded(path, excludes)) try walker.enter(io, entry);
         },
         .file => if (entry.basename[0] != '.' and std.mem.endsWith(u8, entry.basename, ".zig")) {
-            const path = try std.Io.Dir.path.resolveAlloc(arena, &.{ arg, entry.path });
+            const path = try slash.resolve(arena, &.{ arg, entry.path });
             if (!excluded(path, excludes)) try files.append(arena, path);
         },
         // A symlink among them, not followed: see above.
@@ -66,8 +68,8 @@ pub fn leaves(path: []const u8) bool {
 /// under `here`, or neither whole nor leaving. Allocated with `arena`.
 pub fn fromHere(arena: Allocator, here: []const u8, path: []const u8) Allocator.Error!?[]const u8 {
     if (!std.Io.Dir.path.isAbsolute(path) and !leaves(path)) return null;
-    const whole = try std.Io.Dir.path.resolveAlloc(arena, &.{ here, path });
-    const relative = try std.Io.Dir.path.relativeAlloc(arena, here, null, here, whole);
+    const whole = try slash.resolve(arena, &.{ here, path });
+    const relative = try slash.relative(arena, here, whole);
     if (leaves(relative)) return null;
     return if (relative.len == 0) "." else relative;
 }
@@ -76,7 +78,13 @@ test "fromHere: a path into here from outside it, or from the top, is from here"
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
+    if (slash.windows) {
+        // The current directory as Windows gives it, with `\`.
+        try std.testing.expectEqualStrings("a.zig", (try fromHere(arena, "C:\\x\\sub", "..\\sub\\a.zig")).?);
+        try std.testing.expectEqualStrings("src/a.zig", (try fromHere(arena, "C:\\x\\sub", "C:/x/sub/src/a.zig")).?);
+        try std.testing.expectEqual(null, try fromHere(arena, "C:\\x\\sub", "../other/a.zig"));
+        return;
+    }
     try std.testing.expectEqualStrings("a.zig", (try fromHere(arena, "/x/sub", "../sub/a.zig")).?);
     try std.testing.expectEqualStrings("src/a.zig", (try fromHere(arena, "/x/sub", "/x/sub/src/a.zig")).?);
     try std.testing.expectEqualStrings(".", (try fromHere(arena, "/x/sub", "/x/sub")).?);
@@ -151,7 +159,7 @@ test "collect: .zig files under a directory, skipping build output and hidden fi
     try collect(arena, io, tmp.dir, "proj/sub/.#b.zig", &.{}, &files);
     sortUnique(&files);
 
-    try expectPaths(arena, &.{ "proj/a.zig", "proj/notes.txt", "proj/sub/.#b.zig", "proj/sub/b.zig" }, files.items);
+    try expectPaths(&.{ "proj/a.zig", "proj/notes.txt", "proj/sub/.#b.zig", "proj/sub/b.zig" }, files.items);
 }
 
 test "collect: one file reached several ways is listed once" {
@@ -174,15 +182,13 @@ test "collect: one file reached several ways is listed once" {
     try collect(arena, io, tmp.dir, "proj", &.{}, &files);
     sortUnique(&files);
 
-    try expectPaths(arena, &.{ "proj/a.zig", "proj/sub/b.zig" }, files.items);
+    try expectPaths(&.{ "proj/a.zig", "proj/sub/b.zig" }, files.items);
 }
 
-/// `expected` is written with `/`; each is compared in the native form.
-fn expectPaths(arena: Allocator, expected: []const []const u8, actual: []const []const u8) !void {
+/// The paths listed are `expected`, with `/` on every system.
+fn expectPaths(expected: []const []const u8, actual: []const []const u8) !void {
     try std.testing.expectEqual(expected.len, actual.len);
-    for (expected, actual) |want, got| {
-        try std.testing.expectEqualStrings(try std.Io.Dir.path.resolveAlloc(arena, &.{want}), got);
-    }
+    for (expected, actual) |want, got| try std.testing.expectEqualStrings(want, got);
 }
 
 test "collect: a symlink under a directory is not followed; one named outright is" {
@@ -206,7 +212,7 @@ test "collect: a symlink under a directory is not followed; one named outright i
     try collect(arena, io, tmp.dir, "proj/link.zig", &.{}, &files);
     sortUnique(&files);
 
-    try expectPaths(arena, &.{ "proj/c.zig", "proj/link.zig" }, files.items);
+    try expectPaths(&.{ "proj/c.zig", "proj/link.zig" }, files.items);
 }
 
 test "collect: a missing path is an error" {
@@ -238,10 +244,8 @@ test "collect: an excluded directory is not walked into, an excluded file not li
         try tmp.dir.writeFile(io, .{ .sub_path = sub_path, .data = "" });
     }
 
-    const excludes = [_][]const u8{
-        try std.Io.Dir.path.resolveAlloc(arena, &.{"proj/_tmp"}),
-        try std.Io.Dir.path.resolveAlloc(arena, &.{"proj/gen/c.zig"}),
-    };
+    // As the command line makes them: cleaned, with `/`.
+    const excludes = [_][]const u8{ "proj/_tmp", "proj/gen/c.zig" };
     var files: std.ArrayList([]const u8) = .empty;
     try collect(arena, io, tmp.dir, "proj", &excludes, &files);
     // Named outright, an excluded file is still skipped.
@@ -249,5 +253,5 @@ test "collect: an excluded directory is not walked into, an excluded file not li
     sortUnique(&files);
 
     // `_tmpfile.zig` shares `_tmp`'s first letters but is not inside it.
-    try expectPaths(arena, &.{ "proj/_tmpfile.zig", "proj/a.zig", "proj/gen/b.zig" }, files.items);
+    try expectPaths(&.{ "proj/_tmpfile.zig", "proj/a.zig", "proj/gen/b.zig" }, files.items);
 }

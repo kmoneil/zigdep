@@ -15,6 +15,7 @@ const catalog = @import("catalog.zig");
 const index_zig = @import("index.zig");
 const Index = index_zig.Index;
 const markers = @import("markers.zig");
+const slash = @import("slash.zig");
 const world_zig = @import("world.zig");
 const zig_env = @import("zig_env.zig");
 
@@ -35,7 +36,7 @@ fn mentions(arena: Allocator, io: Io, dir: Io.Dir) ![]Mention {
     defer walker.deinit();
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.basename, ".zig")) continue;
-        const path = try arena.dupe(u8, entry.path);
+        const path = try slash.dupe(arena, entry.path);
         const source = try dir.readFileAlloc(io, path, arena, .limited(std.math.maxInt(u32)));
         var lines = std.mem.splitScalar(u8, source, '\n');
         var number: usize = 0;

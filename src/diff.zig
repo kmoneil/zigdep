@@ -18,13 +18,13 @@
 //! git plumbing is gnarl's (github.com/kmoneil/gnarl, src/diff.zig).
 
 const std = @import("std");
-const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const path = std.Io.Dir.path;
 
 const allow = @import("allow.zig");
 const Fix = @import("report.zig").Finding.Fix;
+const slash = @import("slash.zig");
 
 /// Lines from 1, `first` through `last`.
 pub const Range = struct { first: usize, last: usize };
@@ -77,20 +77,13 @@ pub const Changes = struct {
                 if (rest.len == 0 or !path.isSep(rest[0])) return null;
                 rest = rest[1..];
             }
-            return try slashed(arena, rest);
+            return try slash.dupe(arena, rest);
         }
-        const key = try path.resolveAllocPosix(arena, &.{ changes.prefix, try slashed(arena, name) });
+        const key = try path.resolveAllocPosix(arena, &.{ changes.prefix, try slash.dupe(arena, name) });
         if (std.mem.eql(u8, key, "..") or std.mem.startsWith(u8, key, "../")) return null;
         return key;
     }
 };
-
-/// `name` with `/` between its parts, as git writes a path.
-fn slashed(arena: Allocator, name: []const u8) Allocator.Error![]const u8 {
-    const out = try arena.dupe(u8, name);
-    if (builtin.target.os.tag == .windows) std.mem.replaceScalar(u8, out, '\\', '/');
-    return out;
-}
 
 /// What changed from the commit `ref` to the work tree, in the `.zig` files
 /// and in the others of `named`, the files the run checks. Null, having
