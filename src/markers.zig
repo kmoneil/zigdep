@@ -332,14 +332,32 @@ test "readTombstone: a compile error that says where the name went" {
     try std.testing.expectEqual(null, readTombstone("unsupported target"));
 }
 
-/// The ways a project starts a deprecating doc line that std does not:
-/// read as std's `Deprecated`.
-const project_forms = [_][]const u8{ "DEPRECATED", "@deprecated", "@Deprecated" };
+/// The words a project's doc line can start a deprecation with: std's,
+/// and the ways a project writes it that std does not, read as std's.
+const project_forms = [_][]const u8{ "Deprecated", "DEPRECATED", "@deprecated", "@Deprecated" };
 
-/// `doc` with each line that starts as a project may start one,
+/// The form of `project_forms` that `line`, its spaces trimmed, starts a
+/// deprecation with, if it does. A project uses the word as an adjective
+/// where std does not ("Deprecated options are left out", "DEPRECATED_ENTRY
+/// is the bit..."), so one rule for every form: the word must end where
+/// the form does, and what follows it, past spaces, must be the line's
+/// end, punctuation, or "in favor of". A tag, `@deprecated`, may also be
+/// followed by words, as such tags are written: `@deprecated use next`.
+fn projectForm(line: []const u8) ?[]const u8 {
+    const form = for (project_forms) |form| {
+        if (std.mem.startsWith(u8, line, form)) break form;
+    } else return null;
+    const after = line[form.len..];
+    if (after.len > 0 and (std.ascii.isAlphanumeric(after[0]) or after[0] == '_')) return null;
+    const rest = std.mem.trimStart(u8, after, " ");
+    if (rest.len == 0 or std.mem.findScalar(u8, ".:;,!-", rest[0]) != null or std.mem.startsWith(u8, rest, "in favor of")) return form;
+    return if (form[0] == '@') form else null;
+}
+
+/// `doc` with each line that starts a deprecation as a project may,
 /// `DEPRECATED:` or `@deprecated`, starting as std's do. Allocated with
 /// `arena`.
-pub fn widened(arena: Allocator, doc: []const u8) Allocator.Error![]const u8 {
+fn widened(arena: Allocator, doc: []const u8) Allocator.Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     var lines = std.mem.splitScalar(u8, doc, '\n');
     var first = true;
@@ -347,12 +365,11 @@ pub fn widened(arena: Allocator, doc: []const u8) Allocator.Error![]const u8 {
         if (!first) try out.append(arena, '\n');
         first = false;
         const trimmed = std.mem.trimStart(u8, line, " ");
-        const form = for (project_forms) |form| {
-            if (std.mem.startsWith(u8, trimmed, form)) break form;
-        } else {
+        const form = projectForm(trimmed) orelse "Deprecated";
+        if (std.mem.eql(u8, form, "Deprecated")) {
             try out.appendSlice(arena, line);
             continue;
-        };
+        }
         try out.appendSlice(arena, "Deprecated");
         try out.appendSlice(arena, trimmed[form.len..]);
     }
@@ -370,24 +387,19 @@ test "widened: a project's DEPRECATED and @deprecated read as std's Deprecated" 
     try std.testing.expectEqualStrings("next", tag.replacement.?);
     // A line that only says the word is left as it is.
     try std.testing.expectEqualStrings("not deprecated here", try widened(arena, "not deprecated here"));
+    // Nor is a word that runs on: it starts no deprecation.
+    try std.testing.expectEqualStrings("DEPRECATED_ENTRY is the bit.", try widened(arena, "DEPRECATED_ENTRY is the bit."));
 }
 
-/// What a project's doc comment `doc` says of deprecation. A project uses
-/// the word as an adjective where std does not ("Deprecated options are
-/// left out", "Deprecated in C23"), so a line that starts with it counts
-/// only when what follows is punctuation, the line's end, or "in favor
-/// of"; and `DEPRECATED:` and `@deprecated` count as std's word.
+/// What a project's doc comment `doc` says of deprecation: marked when a
+/// line says the name itself is deprecated, or starts a deprecation as
+/// `projectForm` reads one.
 pub fn readProject(arena: Allocator, doc: []const u8) Allocator.Error!?Marker {
     var lines = std.mem.splitScalar(u8, doc, '\n');
     var marks = false;
     while (lines.next()) |raw| {
         const line = std.mem.trimStart(u8, raw, " ");
-        if (itself(line) != null) marks = true;
-        for (project_forms) |form| {
-            if (std.mem.startsWith(u8, line, form)) marks = true;
-        }
-        const rest = std.mem.cutPrefix(u8, line, "Deprecated") orelse continue;
-        if (rest.len == 0 or std.mem.findScalar(u8, ".:;,!-", rest[0]) != null or std.mem.startsWith(u8, rest, " in favor of")) marks = true;
+        if (itself(line) != null or projectForm(line) != null) marks = true;
     }
     if (!marks) return if (std.ascii.findIgnoreCase(doc, word) != null) .{ .class = .foreign } else null;
     return read(arena, try widened(arena, doc));
@@ -397,11 +409,13 @@ test "readProject: the word as a marker, and not as an adjective" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    for ([_][]const u8{ "Deprecated: use `b`.", "Deprecated.", "Deprecated; use `b`", "Deprecated in favor of `b`.", "DEPRECATED - use `b`", "@deprecated use `b`", "Parses.\nThis function is deprecated; use `b`." }) |doc| {
+    for ([_][]const u8{ "Deprecated: use `b`.", "Deprecated.", "Deprecated; use `b`", "Deprecated in favor of `b`.", "DEPRECATED - use `b`", "Deprecated - use `b`.", "DEPRECATED", "@deprecated use `b`", "@Deprecated", "Parses.\nThis function is deprecated; use `b`." }) |doc| {
         const marker = (try readProject(arena, doc)).?;
         try std.testing.expectEqual(.deprecated, marker.class);
     }
-    for ([_][]const u8{ "Deprecated compact suffixes such as `u64`.", "Deprecated options are left out.", "Deprecated in C23", "The flag that marks a field deprecated." }) |doc| {
+    // The word run on into another, and a capital adjective: one rule
+    // for every form, a tag aside.
+    for ([_][]const u8{ "Deprecated compact suffixes such as `u64`.", "Deprecated options are left out.", "Deprecated in C23", "The flag that marks a field deprecated.", "DEPRECATED_ENTRY is the bit the header sets on an entry that is obsolete.", "DEPRECATED options are left out of the list.", "DEPRECATEDLY", "DEPRECATED use `b`", "@deprecatedFoo is a tag." }) |doc| {
         try std.testing.expectEqual(.foreign, (try readProject(arena, doc)).?.class);
     }
 }
