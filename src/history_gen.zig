@@ -40,9 +40,6 @@ pub const Release = struct {
     version: []const u8,
     /// Every public path that is not a field, and its marker.
     paths: std.array_hash_map.String(Mark) = .empty,
-    /// The containers that re-exported another's declarations with
-    /// `pub usingnamespace`: what is under them is not all known.
-    reexports: std.ArrayList([]const u8) = .empty,
     files: usize = 0,
     mended: usize = 0,
     /// Files that did not parse even mended.
@@ -68,10 +65,9 @@ pub fn read(gpa: Allocator, arena: Allocator, io: Io, dir: Io.Dir, version: []co
         for (index.container(at).order) |id| {
             const decl = index.decl(id);
             if (!decl.is_pub or decl.kind == .field) continue;
-            if (std.mem.eql(u8, decl.name, mend.using_name)) {
-                try release.reexports.append(arena, try arena.dupe(u8, prefix));
-                continue;
-            }
+            // A `pub usingnamespace`, mended to a name to parse: not a
+            // path, and what it brought in is not read.
+            if (std.mem.eql(u8, decl.name, mend.using_name)) continue;
             const path = try arena.print("{s}.{s}", .{ prefix, decl.name });
             const entry = try release.paths.getOrPut(arena, path);
             // A container reached by two names lists its members once.
@@ -204,8 +200,8 @@ pub fn main(init: std.process.Init) !u8 {
     if (flag == .check) return checkAgainst(arena, io, args[2], deflated);
     try cwd.writeFile(io, .{ .sub_path = args[2], .data = deflated });
     if (flag == .unmarked) try listUnmarked(io, table);
-    if (stats) std.debug.print("{s}: {d} paths of {d} releases, {d} re-exports; {d} bytes, {d} deflated\n", .{
-        args[2], table.entries.len, table.releases.len, table.reexports.len, plain.written().len, deflated.len,
+    if (stats) std.debug.print("{s}: {d} paths of {d} releases; {d} bytes, {d} deflated\n", .{
+        args[2], table.entries.len, table.releases.len, plain.written().len, deflated.len,
     });
     return 0;
 }
@@ -310,10 +306,9 @@ fn sayRead(release: Release) void {
     for (release.paths.values()) |mark| {
         if (mark.class) |class| marked.getPtr(class).* += 1;
     }
-    std.debug.print("{s}: {d} files read, {d} mended, {d} unreadable; {d} paths, deprecated {d}, tombstone {d}, usage {d}; {d} re-exports\n", .{
-        release.version,             release.files,           release.mended,         release.unreadable.len,
-        release.paths.count(),       marked.get(.deprecated), marked.get(.tombstone), marked.get(.usage),
-        release.reexports.items.len,
+    std.debug.print("{s}: {d} files read, {d} mended, {d} unreadable; {d} paths, deprecated {d}, tombstone {d}, usage {d}\n", .{
+        release.version,       release.files,           release.mended,         release.unreadable.len,
+        release.paths.count(), marked.get(.deprecated), marked.get(.tombstone), marked.get(.usage),
     });
 }
 
@@ -334,18 +329,9 @@ pub fn fold(arena: Allocator, releases: []const Release) Allocator.Error!history
         if (everywhere and !marked) continue;
         try entries.append(arena, .{ .path = path, .spans = spans });
     }
-    var reexports: std.ArrayList(history.Reexport) = .empty;
-    for (releases, 0..) |release, i| {
-        const containers = try arena.dupe([]const u8, release.reexports.items);
-        std.mem.sort([]const u8, containers, {}, lessThan);
-        for (containers, 0..) |container, n| {
-            if (n > 0 and std.mem.eql(u8, containers[n - 1], container)) continue;
-            try reexports.append(arena, .{ .release = @intCast(i), .container = container });
-        }
-    }
     const names = try arena.alloc([]const u8, releases.len);
     for (releases, names) |release, *name| name.* = release.version;
-    return .{ .releases = names, .entries = entries.items, .reexports = reexports.items };
+    return .{ .releases = names, .entries = entries.items };
 }
 
 /// The spans of `releases` that have `path`, and whether one of them
@@ -415,8 +401,6 @@ test "fold: spans, the first release to deprecate, what the last said, and nothi
         // Marked in 0.12.0, taken back in 0.13.0, marked again in 0.14.0.
         try release.paths.put(arena, "std.mem.took", if (i == 1 or i == 3) .{ .class = .deprecated, .replacement = "took2" } else .{});
     }
-    try releases[0].reexports.append(arena, "std.os");
-    try releases[0].reexports.append(arena, "std.os");
     const table = try fold(arena, &releases);
     try std.testing.expectEqual(3, table.entries.len);
     try std.testing.expectEqualStrings("std.mem.back", table.entries[0].path);
@@ -434,5 +418,4 @@ test "fold: spans, the first release to deprecate, what the last said, and nothi
     try std.testing.expectEqual(1, taken.since.?);
     try std.testing.expectEqual(2, taken.ended.?);
     try std.testing.expectEqualStrings("took2", taken.replacement.?);
-    try std.testing.expectEqual(1, table.reexports.len);
 }

@@ -7,9 +7,7 @@
 //! For each path, the spans of releases it was in, and for each span the
 //! first of them that marked it deprecated and what the last said of it.
 //! A path that is in every release and never marked says nothing, and is
-//! not held. A container that re-exported another's declarations with
-//! `pub usingnamespace` is held with the release: what was under it then
-//! is not all known.
+//! not held.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -48,14 +46,11 @@ pub const Entry = struct {
     spans: []const Span,
 };
 
-pub const Reexport = struct { release: u8, container: []const u8 };
-
 pub const Table = struct {
     /// The versions, oldest first.
     releases: []const []const u8,
     /// Sorted by path.
     entries: []const Entry,
-    reexports: []const Reexport = &.{},
 
     /// What the history holds of `path`. Null when it held nothing: the
     /// path was in every release, never marked, or in none.
@@ -74,21 +69,10 @@ pub const Table = struct {
         const entry = table.find(path) orelse return false;
         return entry.spans[entry.spans.len - 1].last == table.releases.len - 1;
     }
-
-    /// Whether what was under `path` in `release` is not all known: a
-    /// container above it re-exported another's declarations.
-    pub fn reexported(table: Table, release: u8, path: []const u8) bool {
-        for (table.reexports) |r| {
-            if (r.release != release) continue;
-            const rest = std.mem.cutPrefix(u8, path, r.container) orelse continue;
-            if (rest.len > 0 and rest[0] == '.') return true;
-        }
-        return false;
-    }
 };
 
-// 2: a span says when a deprecation was taken back.
-const magic = "ZDH2";
+// 2: a span says when a deprecation was taken back. 3: no re-exports.
+const magic = "ZDH3";
 /// What a byte holds when there is nothing: `since`, `class`.
 const none: u8 = 0xff;
 
@@ -108,11 +92,6 @@ pub fn encode(w: *Writer, table: Table) Writer.Error!void {
         before = entry.path;
         try w.writeByte(@intCast(entry.spans.len));
         for (entry.spans) |span| try encodeSpan(w, span);
-    }
-    try w.writeInt(u32, @intCast(table.reexports.len), .little);
-    for (table.reexports) |r| {
-        try w.writeByte(r.release);
-        try string16(w, r.container);
     }
 }
 
@@ -184,13 +163,8 @@ fn decodeFrom(arena: Allocator, r: *Reader) ReadError!Table {
         }
         entry.* = .{ .path = path, .spans = spans };
     }
-    const reexports = try arena.alloc(Reexport, try r.takeInt(u32, .little));
-    for (reexports) |*re| {
-        re.* = .{ .release = try r.takeByte(), .container = try take16(r) };
-        if (re.release >= releases.len) return error.NotAHistory;
-    }
     if (r.bufferedLen() != 0) return error.NotAHistory;
-    return .{ .releases = releases, .entries = entries, .reexports = reexports };
+    return .{ .releases = releases, .entries = entries };
 }
 
 fn decodeSpan(r: *Reader, releases: usize) ReadError!Span {
@@ -496,7 +470,6 @@ fn sample() Table {
     return .{
         .releases = &.{ "0.11.0", "0.12.0", "0.13.0", "0.14.0" },
         .entries = &S.entries,
-        .reexports = &.{.{ .release = 0, .container = "std.os" }},
     };
 }
 
@@ -515,9 +488,6 @@ test "encode and decode: the same table back, through deflate" {
 
     try std.testing.expectEqualStrings("std.mem.splitSequence", table.find("std.mem.split").?.spans[0].replacement.?);
     try std.testing.expectEqual(null, table.find("std.mem.splitScalar"));
-    try std.testing.expect(table.reexported(0, "std.os.linux.read"));
-    try std.testing.expect(!table.reexported(1, "std.os.linux.read"));
-    try std.testing.expect(!table.reexported(0, "std.osx"));
 }
 
 test "decode: what is not a table is said to be not one" {
@@ -560,8 +530,6 @@ test "decode: a table whose readers would index past it is not one" {
         .{ .releases = &.{}, .entries = &.{} },
         // Out of order, which find's search cannot find.
         .{ .releases = three, .entries = &.{ .{ .path = "std.b", .spans = &S.fine }, .{ .path = "std.a", .spans = &S.fine } } },
-        // A re-export of a release there is not.
-        .{ .releases = three, .entries = &.{}, .reexports = &.{.{ .release = 3, .container = "std.os" }} },
     };
     for (bad) |table| {
         var plain: Writer.Allocating = .init(std.testing.allocator);
