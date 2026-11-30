@@ -21,7 +21,7 @@ build.zig:9:26: deprecated: std.builtin.OptimizeMode, use std.lang.Optimize
 No build step, nothing to configure, and no output when there is nothing
 to report.
 
-> **Status:** early (0.1), for Zig 0.17.1.
+> **Status:** early (0.2), for Zig 0.17.1.
 
 ## Install
 
