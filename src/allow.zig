@@ -40,11 +40,12 @@ pub fn scan(arena: Allocator, source: []const u8) Allocator.Error![]Comment {
     var line_start: usize = 0;
     while (line_start < source.len) {
         const line_end = std.mem.findScalarPos(u8, source, line_start, '\n') orelse source.len;
-        const line = source[line_start..line_end];
+        const from = line_start + bomAt(source, line_start);
+        const line = source[from..line_end];
         if (commentStart(line)) |at| {
             if (parse(line[at..])) |meaning| {
                 const after_code = std.mem.trim(u8, line[0..at], " \t").len > 0;
-                try comments.append(arena, .{ .start = line_start + at, .meaning = if (after_code) .trailing else meaning });
+                try comments.append(arena, .{ .start = from + at, .meaning = if (after_code) .trailing else meaning });
             }
         }
         line_start = line_end + 1;
@@ -60,16 +61,24 @@ pub fn covering(source: []const u8, line_start: usize, rule: Rule) ?usize {
     while (end > 0) {
         // `end` is just past a '\n'; the line above runs up to that '\n'.
         const start = if (std.mem.findScalarLast(u8, source[0 .. end - 1], '\n')) |i| i + 1 else 0;
-        const raw = source[start .. end - 1];
+        const from = start + bomAt(source, start);
+        const raw = source[from .. end - 1];
         const line = std.mem.trimStart(u8, raw, " \t");
         if (!std.mem.startsWith(u8, line, "//")) return null;
         if (parse(line)) |meaning| switch (meaning) {
-            .allows => |allowed| if (allowed == rule) return start + (raw.len - line.len),
+            .allows => |allowed| if (allowed == rule) return from + (raw.len - line.len),
             else => {},
         };
         end = start;
     }
     return null;
+}
+
+/// How many bytes of a UTF-8 byte order mark start the line at
+/// `line_start`: zig reads past one at the start of a file, so they are
+/// no code before a comment there.
+fn bomAt(source: []const u8, line_start: usize) usize {
+    return if (line_start == 0 and std.mem.startsWith(u8, source, "\xEF\xBB\xBF")) 3 else 0;
 }
 
 /// Where the line an allow comment at byte `start` of `source` excuses
@@ -238,6 +247,19 @@ test "first line of the file has no line before" {
 test "covering gives the allow comment's `//`" {
     const source = "f();\n    // zigdep: allow deprecated why\nx;\n";
     try std.testing.expectEqual(std.mem.find(u8, source, "//").?, covering(source, lineStart(source, 2), .deprecated).?);
+}
+
+test "scan and covering: a byte order mark before an allow comment on the first line is no code" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const source = "\xEF\xBB\xBF// zigdep: allow deprecated kept for 0.16\nconst at = std.mem.indexOf;\n";
+    const comments = try scan(arena_state.allocator(), source);
+    try std.testing.expectEqual(1, comments.len);
+    try std.testing.expectEqual(3, comments[0].start);
+    try std.testing.expectEqual(Meaning{ .allows = .deprecated }, comments[0].meaning);
+    try std.testing.expectEqual(3, covering(source, lineStart(source, 1), .deprecated).?);
+    // Past the first line, the same bytes are text.
+    try std.testing.expectEqual(.trailing, (try scan(arena_state.allocator(), "x\n\xEF\xBB\xBF// zigdep: allow deprecated why\n"))[0].meaning);
 }
 
 test "scan: every allow comment, and what it says" {
