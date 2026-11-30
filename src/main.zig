@@ -534,28 +534,45 @@ fn collect(arena: std.mem.Allocator, io: Io, cwd: Io.Dir, run: Run, files: *std.
 /// Answers `zigdep explain` and `zigdep list`. Returns whether every name
 /// explained is one to write.
 fn answerAsk(arena: std.mem.Allocator, world: *World, zig: query.Zig, ask: Ask, out: *Io.Writer) !bool {
+    // Read the first time a name is one it could hold.
+    var table: ?history.Table = null;
     switch (ask.what) {
         .list => |prefix| {
-            _ = try query.list(arena, world, prefix, ask.format, out);
-            return true;
+            const listed = try query.list(arena, world, prefix, ask.format, out);
+            const name = prefix orelse return true;
+            if (listed > 0) return true;
+            // Nothing deprecated under it, as nothing is under a name that
+            // is gone or never was: say which, as explain does, and fail
+            // as it does for a name not to write.
+            var said: Io.Writer.Allocating = .init(arena);
+            const fine = try explainName(arena, world, zig, name, &table, &said.writer);
+            const text = if (fine) try arena.print("{s}: nothing under it is deprecated in {f}\n", .{ name, zig }) else said.written();
+            // Beside the JSON or the table, which stay what they are.
+            if (ask.format == .text) try out.writeAll(text) else std.debug.print("{s}", .{text});
+            return fine;
         },
         .explain => |names| {
             var fine = true;
-            // Read the first time a name is one it could hold.
-            var table: ?history.Table = null;
             for (names) |name| {
-                if (!try query.explain(arena, world, zig, name, out)) fine = false;
-                if (!std.mem.startsWith(u8, name, "std.")) continue;
-                if (table == null) table = history.load(arena) catch |err| switch (err) {
-                    error.OutOfMemory => |e| return e,
-                    // A build with a broken table says nothing of history.
-                    error.NotAHistory => continue,
-                };
-                _ = try history.describe(out, table.?, name);
+                if (!try explainName(arena, world, zig, name, &table, out)) fine = false;
             }
             return fine;
         },
     }
+}
+
+/// What `zigdep explain` says of `name`, and of a std path its history,
+/// read into `table` the first time. Returns whether it is one to write.
+fn explainName(arena: std.mem.Allocator, world: *World, zig: query.Zig, name: []const u8, table: *?history.Table, out: *Io.Writer) !bool {
+    const fine = try query.explain(arena, world, zig, name, out);
+    if (!std.mem.startsWith(u8, name, "std.")) return fine;
+    if (table.* == null) table.* = history.load(arena) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        // A build with a broken table says nothing of history.
+        error.NotAHistory => return fine,
+    };
+    _ = try history.describe(out, table.*.?, name);
+    return fine;
 }
 
 /// What `--summary` says: how much was checked, and with `--diff` since
@@ -913,17 +930,26 @@ fn parseAsk(arena: std.mem.Allocator, which: Asked, args: []const []const u8) st
         if (valued.value.len == 0) return .{ .usage_error = valued.option.needs() };
         if (try setAsk(arena, &ask, which, valued.option, valued.value)) |why| return .{ .usage_error = why };
     }
+    if (setNames(&ask, which, names.items)) |why| return .{ .usage_error = why };
+    return .{ .ask = ask };
+}
+
+/// Sets what `ask` is of from the names given to `which`. Returns why
+/// they will not do, or null.
+fn setNames(ask: *Ask, which: Asked, names: []const []const u8) ?[]const u8 {
     switch (which) {
         .explain => {
-            if (names.items.len == 0) return .{ .usage_error = "explain needs a name, such as std.mem.indexOf or @intFromEnum" };
-            ask.what = .{ .explain = names.items };
+            if (names.len == 0) return "explain needs a name, such as std.mem.indexOf or @intFromEnum";
+            ask.what = .{ .explain = names };
         },
         .list => {
-            if (names.items.len > 1) return .{ .usage_error = "list takes one name to list what is under, such as std.Build" };
-            ask.what = .{ .list = if (names.items.len == 1) std.mem.trimEnd(u8, names.items[0], ".") else null };
+            if (names.len > 1) return "list takes one name to list what is under, such as std.Build";
+            const name = if (names.len == 1) std.mem.trimEnd(u8, names[0], ".") else null;
+            if (name != null and name.?.len == 0) return "list takes a name to list what is under, such as std.Build, or none for every name";
+            ask.what = .{ .list = name };
         },
     }
-    return .{ .ask = ask };
+    return null;
 }
 
 const Asked = enum { explain, list };
@@ -2128,6 +2154,41 @@ test "list and explain say what the zig's own std says, and explain exits 1 for 
     defer usage_error.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, usage_error.term);
     try std.testing.expectEqualStrings("zigdep: explain needs a name, such as std.mem.indexOf or @intFromEnum\n\n" ++ usage, usage_error.stderr);
+
+    // Nothing listed under a name: what it is, as explain says it, and
+    // exit 1 for one that is gone or never was.
+    const gone = try runIn(gpa, io, tmp.dir, &.{ "list", "std.io" });
+    defer gone.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, gone.term);
+    try std.testing.expectEqualStrings(try arena.print(
+        \\std.io: Zig {s} has no `io` in `std`
+        \\  history: in 0.11.0 or before to 0.15.2, deprecated from 0.15.1 (use std.Io); gone in 0.16.0 (of the releases from 0.11.0 to 0.17.1)
+        \\
+    , .{version}), gone.stdout);
+    const typo = try runIn(gpa, io, tmp.dir, &.{ "list", "std.Bulid" });
+    defer typo.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, typo.term);
+    try std.testing.expectEqualStrings(try arena.print("std.Bulid: Zig {s} has no `Bulid` in `std`\n", .{version}), typo.stdout);
+    const none = try runIn(gpa, io, tmp.dir, &.{ "list", "std.crypto" });
+    defer none.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, none.term);
+    try std.testing.expectEqualStrings(try arena.print("std.crypto: nothing under it is deprecated in Zig {s}\n", .{version}), none.stdout);
+    // JSON stays JSON; what the name is goes beside it.
+    const json = try runIn(gpa, io, tmp.dir, &.{ "list", "--format", "json", "std.Bulid" });
+    defer json.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, json.term);
+    try std.testing.expectEqualStrings("[]\n", json.stdout);
+    try std.testing.expectEqualStrings(typo.stdout, json.stderr);
+    const empty = try runIn(gpa, io, tmp.dir, &.{ "list", "." });
+    defer empty.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, empty.term);
+
+    // `builtin` is a zig's to write: with none to ask, said so.
+    const lib_dir = Io.Dir.path.dirname(found.std_dir).?;
+    const unwritten = try runAsGiven(gpa, io, tmp.dir, &.{ "explain", "--zig-lib-dir", lib_dir, "builtin.os" });
+    defer unwritten.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, unwritten.term);
+    try std.testing.expectEqualStrings("builtin.os: the `builtin` module is written by a zig, and there was none to ask: name one with --zig-exe\n", unwritten.stdout);
 }
 
 test "parseArgs: help, version and usage errors" {

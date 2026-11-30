@@ -24,7 +24,9 @@ Asking costs less than a finding after, and far less than a failed build.
 standard library with what replaced it, a line each. Read the part you
 are about to write against: `zigdep list std.Build` before a build
 script, `zigdep list std.mem`, `zigdep list std.fmt`. `zigdep list` alone
-is the whole of it, a few hundred lines.
+is the whole of it, a few hundred lines. An empty answer is never silent:
+where nothing is under the name, it says whether the name is there, gone
+(and what to use), or never was, and exits 1 for the last two.
 
 ```console
 $ zigdep list std.mem.indexOfScalar

@@ -141,10 +141,7 @@ pub fn explain(arena: Allocator, world: *World, zig: Zig, name: []const u8, w: *
 
     var names = std.mem.splitScalar(u8, name, '.');
     const module = names.next().?;
-    var at = try world.root(module) orelse {
-        try w.print("{s}: `{s}` is not a module zigdep reads: a name starts at `std` or `builtin`\n", .{ name, module });
-        return false;
-    };
+    var at = try moduleOf(world, name, module, w) orelse return false;
     var written: std.ArrayList(u8) = .empty;
     try written.appendSlice(arena, module);
     // What a check says of the path: of the names on the way that are
@@ -175,6 +172,18 @@ pub fn explain(arena: Allocator, world: *World, zig: Zig, name: []const u8, w: *
     }
     try w.print("{s}: not deprecated in {f}\n", .{ name, zig });
     return true;
+}
+
+/// The module `module`, the first name of `name`. Writes why not and
+/// returns null when it is none read here.
+fn moduleOf(world: *World, name: []const u8, module: []const u8, w: *Writer) Error!?ContainerId {
+    if (try world.root(module)) |root| return root;
+    // There to read only where a zig was asked where std is, or named,
+    // and could write it.
+    if (std.mem.eql(u8, module, "builtin")) {
+        try w.print("{s}: the `builtin` module is written by a zig, and there was none to ask: name one with --zig-exe\n", .{name});
+    } else try w.print("{s}: `{s}` is not a module zigdep reads: a name starts at `std` or `builtin`\n", .{ name, module });
+    return null;
 }
 
 /// The pub member `part` of `in`, which `path` names. Writes why not and
