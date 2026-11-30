@@ -50,6 +50,7 @@ const Index = index_zig.Index;
 const ContainerId = index_zig.ContainerId;
 const DeclId = index_zig.DeclId;
 const history = @import("history.zig");
+const markers = @import("markers.zig");
 const report = @import("report.zig");
 const Finding = report.Finding;
 const Confidence = report.Confidence;
@@ -444,25 +445,45 @@ const Walker = struct {
     /// typo or the file's own, and is not reported. Says whether there was
     /// one.
     fn reportRemoved(w: *Walker, node: Node.Index, site: Node.Index, path: Path) Index.Error!bool {
-        // With `--zig`, a name this std has and the release judged against
-        // does not.
+        return try w.reportGoneAtTarget(path) or try w.reportTombstone(path) or try w.reportGoneByHistory(node, site, path);
+    }
+
+    /// With `--zig`, a finding at the first name of `path` that this std
+    /// has and the release judged against does not. Says whether there was
+    /// one.
+    fn reportGoneAtTarget(w: *Walker, path: Path) Index.Error!bool {
         for (path.decls[path.bound..], path.bound..) |id, i| {
             const gone = try w.world.goneAt(id) orelse continue;
             try w.addGone(path.tokens[i - path.bound], try w.writtenTo(path, i + 1), gone, (try w.world.history()).?.table);
             return true;
         }
+        return false;
+    }
+
+    /// A finding at the first name of `path` that is a `@compileError`
+    /// left in its place. Says whether there was one.
+    fn reportTombstone(w: *Walker, path: Path) Index.Error!bool {
         for (path.decls[path.bound..], path.bound..) |id, i| {
             const marker = try w.world.tombstone(id) orelse continue;
             const item = try w.writtenTo(path, i + 1);
-            const message = if (marker.replacement) |use|
-                try w.arena.print("{s}, use {s}", .{ item, use })
-            else if (marker.reason) |reason|
-                try w.arena.print("{s}: {s}", .{ item, reason })
-            else
-                item;
-            try w.addRemoved(path.tokens[i - path.bound], item, message, marker.replacement);
+            try w.addRemoved(path.tokens[i - path.bound], item, try w.tombstoneMessage(item, marker), marker.replacement);
             return true;
         }
+        return false;
+    }
+
+    /// What a `removed` finding says of `item`, a compile error left in its
+    /// place: what `marker` says to use, or why it went.
+    fn tombstoneMessage(w: *Walker, item: []const u8, marker: markers.Marker) Allocator.Error![]const u8 {
+        if (marker.replacement) |use| return w.arena.print("{s}, use {s}", .{ item, use });
+        if (marker.reason) |reason| return w.arena.print("{s}: {s}", .{ item, reason });
+        return item;
+    }
+
+    /// A finding for the names after what of `path` resolves, up to `node`
+    /// from `site`, when the history has them gone by the release this std
+    /// is. Says whether there was one.
+    fn reportGoneByHistory(w: *Walker, node: Node.Index, site: Node.Index, path: Path) Index.Error!bool {
         const in = path.container orelse return false;
         const names = try w.namesAfter(node, site);
         if (names.len == 0) return false;
@@ -492,13 +513,7 @@ const Walker = struct {
     fn reportAtTarget(w: *Walker, token: Ast.TokenIndex, item: []const u8) Allocator.Error!?bool {
         const said = w.world.pathAtTarget(item) orelse return null;
         if (w.world.markerAt(said, .tombstone)) |marker| {
-            const message = if (marker.replacement) |use|
-                try w.arena.print("{s}, use {s}", .{ item, use })
-            else if (marker.reason) |reason|
-                try w.arena.print("{s}: {s}", .{ item, reason })
-            else
-                item;
-            try w.addRemoved(token, item, message, marker.replacement);
+            try w.addRemoved(token, item, try w.tombstoneMessage(item, marker), marker.replacement);
             return true;
         }
         const marker = w.world.markerAt(said, .deprecated) orelse return false;
