@@ -15,13 +15,16 @@
     // A hint for a deprecation std names no path to write for, or a note
     // that none is named anywhere (`hint` null): every one in the std of the
     // Zig named whose marker gives no reason has one of these, and one whose
-    // reason or words are too little to write from may.
+    // reason or words are too little to write from may, as may one whose
+    // path is another declaration, no rename, made or used another way.
     .hints = .{
         .{ .zig = "0.17.1", .path = "std.ArrayList.getLast", .hint = "use last(), which is null when the list is empty, as std says getLastOrNull should", .source = "std/array_list.zig:1531, getLastOrNull: use last" },
         .{ .zig = "0.17.1", .path = "std.Build.Step.Compile.out_filename", .note = "std's source names nothing to use in its place", .source = "std/Build/Step/Compile.zig:28" },
         .{ .zig = "0.17.1", .path = "std.array_list.AlignedManaged", .hint = "use std.array_list.Aligned, the allocator passed to each method", .source = "0.15.1 release notes: ArrayList: make unmanaged the default" },
         .{ .zig = "0.17.1", .path = "std.array_list.Managed", .hint = "use std.ArrayList, the allocator passed to each method", .source = "0.15.1 release notes: ArrayList: make unmanaged the default" },
-        .{ .zig = "0.17.1", .path = "std.heap.Check", .hint = "it is what the deprecated DebugAllocator.deinit returns; std.heap.SafeAllocator, which takes its place, has no leak check to return", .source = "std/heap/debug_allocator.zig:495" },
+        .{ .zig = "0.17.1", .path = "std.heap.Check", .hint = "it is what the deprecated DebugAllocator.deinit returns; std.heap.SafeAllocator.deinit, which takes its place, returns the number of leaks, 0 for none, in place of .ok and .leak", .source = "std/heap/debug_allocator.zig:495; std/heap/SafeAllocator.zig:653" },
+        .{ .zig = "0.17.1", .path = "std.heap.DebugAllocator", .hint = "not a function of a config: made with .init(backing, options), backing what .backing_allocator was (std.heap.page_allocator if unset) and options a std.heap.SafeAllocator.Options, which keeps the config's stack_trace_frames and canary (a u32 now) and none of its other fields; deinit returns the number of leaks, 0 for none, in place of .ok and .leak", .source = "std/heap/debug_allocator.zig:112-175, 495; std/heap/SafeAllocator.zig:41-70, 621, 653" },
+        .{ .zig = "0.17.1", .path = "std.heap.DebugAllocatorConfig", .hint = "it keeps the config's stack_trace_frames and canary (a u32 now) and none of its other fields, and is passed to std.heap.SafeAllocator.init with the backing allocator", .source = "std/heap/debug_allocator.zig:112-160; std/heap/SafeAllocator.zig:41-70, 621" },
         .{ .zig = "0.17.1", .path = "std.json.Array.getLast", .hint = "use last(), which is null when the array is empty", .source = "std/array_list.zig:605, getLastOrNull: use last" },
         .{ .zig = "0.17.1", .path = "std.lang.Optimize.fromString", .note = "std's source names nothing to use in its place; it reads the old names, Debug and the rest", .source = "std/lang.zig:133" },
         .{ .zig = "0.17.1", .path = "std.testing.TmpDir.parent_dir_path", .note = "std's source names nothing to use in its place", .source = "std/testing.zig:595" },

@@ -6,12 +6,13 @@
 //!   marker is std's (the `usage` class); the entry says the shape to
 //!   report, `T{}` or `.{}` where the type is known, and what to write.
 //! - A hint where std names no replacement and gives no reason, or a note
-//!   that none is named anywhere.
+//!   that none is named anywhere; or where what it names is too little to
+//!   write from: words, or another declaration that is no rename.
 //!
 //! So that it cannot rot, the tests fail on an entry whose path does not
 //! resolve in that Zig's std, a usage entry std no longer marks so, a hint
-//! for a declaration std now names a replacement for, and a marker with no
-//! word of std's own and no entry.
+//! for a declaration std now names a rename for, and a marker with no word
+//! of std's own and no entry.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -30,7 +31,8 @@ pub const Usage = struct {
     source: []const u8,
 };
 
-/// A hint for a deprecation std names no replacement for.
+/// A hint for a deprecation std names no replacement for, or one that is
+/// too little to write from.
 pub const Hint = struct {
     zig: []const u8,
     path: []const u8,
@@ -86,8 +88,8 @@ pub fn resolve(world: *World, path: []const u8) !?DeclId {
 
 /// What is wrong with `overlay` against the std `world` reads, as
 /// sentences: an entry for that Zig whose path does not resolve, a usage
-/// entry std no longer marks so, a hint for what std now names a
-/// replacement for. Allocated with the world's arena.
+/// entry std no longer marks so, a hint for what std now names a rename
+/// for. Allocated with the world's arena.
 fn problems(world: *World, overlay: Overlay) ![]const []const u8 {
     const arena = world.arena;
     var out: std.ArrayList([]const u8) = .empty;
@@ -111,9 +113,11 @@ fn problems(world: *World, overlay: Overlay) ![]const []const u8 {
             try out.append(arena, try arena.print("{s}: std does not mark it deprecated", .{entry.path}));
             continue;
         };
-        // A path is all a hint would say; words (`@typeInfo`) may want one.
-        if (deprecation.replacement) |instead| if (instead.resolved != .none)
-            try out.append(arena, try arena.print("{s}: std names {s} now, so the entry is not needed", .{ entry.path, instead.text }));
+        // A rename, which --fix writes, is all a hint would say. Words
+        // (`@typeInfo`) may want one, and so may another declaration that
+        // is made or used another way (DebugAllocator, use SafeAllocator).
+        if (deprecation.replacement) |instead| if (instead.resolved != .none and instead.renames)
+            try out.append(arena, try arena.print("{s}: std names {s} now, a rename, so the entry is not needed", .{ entry.path, instead.text }));
     }
     return out.items;
 }
@@ -178,7 +182,7 @@ test "problems: a stale entry of each kind is named" {
     try std.testing.expectEqual(4, found.len);
     try std.testing.expectEqualStrings("std.mem.Allocator: std no longer marks a way of using it deprecated", found[0]);
     try std.testing.expectEqualStrings("std.no.such: not in this std", found[1]);
-    try std.testing.expectEqualStrings("std.mem.indexOf: std names std.mem.find now, so the entry is not needed", found[2]);
+    try std.testing.expectEqualStrings("std.mem.indexOf: std names std.mem.find now, a rename, so the entry is not needed", found[2]);
     try std.testing.expectEqualStrings("std.mem.eql: std does not mark it deprecated", found[3]);
 }
 
@@ -238,4 +242,9 @@ test "a deprecation with no word of std's own ends with the overlay's hint" {
     const written = out.written();
     try std.testing.expect(std.mem.find(u8, written, "b.zig:2:23: deprecated: std.unicode.utf8Decode: This function has an awkward API that is too easy to use incorrectly\n    hint: to read one sequence,") != null);
     try std.testing.expect(std.mem.find(u8, written, "b.zig:3:20: deprecated: std.meta.fieldNames, use @typeInfo\n    hint: @typeInfo(T).@\"struct\".field_names,") != null);
+
+    // A path std names that is no rename: the hint says how they differ.
+    out.clearRetainingCapacity();
+    _ = try check.checkSource(std.testing.allocator, "c.zig", "const std = @import(\"std\");\npub const A = std.heap.DebugAllocator(.{});\n", &t.world, .{}, &reports);
+    try std.testing.expect(std.mem.startsWith(u8, out.written(), "c.zig:2:24: deprecated: std.heap.DebugAllocator, use std.heap.SafeAllocator\n    hint: not a function of a config: made with .init(backing, options),"));
 }

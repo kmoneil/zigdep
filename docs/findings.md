@@ -69,9 +69,11 @@ A deprecation std gives no word on ends with a hint from std's source:
 each method. So does one whose words are too little to write from:
 `std.unicode.utf8Decode`, which std calls an awkward API, gets what to
 use for each way it is used, and `std.meta.fieldNames`, "use
-@typeInfo", gets the field to read. Both come from a list the tests hold
-to the std it names, `src/overlay.zon`, and `explain` prints the hint
-too.
+@typeInfo", gets the field to read. So does one whose replacement is
+another declaration, made or used another way: `std.heap.DebugAllocator`,
+use `std.heap.SafeAllocator`, gets how to make the new one and what its
+`deinit` returns. All come from a list the tests hold to the std it names,
+`src/overlay.zon`, and `explain` prints the hint too.
 
 ## Builtin functions
 
