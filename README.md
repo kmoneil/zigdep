@@ -78,6 +78,7 @@ zigdep explain std.mem.split    # one name: what it is now, and its history
 | std names marked deprecated, written out or through an alias | `std.mem.indexOf`, `mem.indexOf` | use `std.mem.find` |
 | Methods and fields through a value of a known type | `b.lazyDependency(...)` | use `std.Build.dependencyLazy` |
 | Fields, enum tags and decl literals | `.optimize = .ReleaseSafe` | use `.safe` |
+| Optimize modes by their old names in a flag | `"-Doptimize=ReleaseSafe"`, `"-OReleaseFast"` | use `"-Doptimize=safe"` |
 | `T{}` for types made with `.empty` or `.init` | `std.AutoHashMapUnmanaged(u32, u32){}` | use `.empty` |
 | Deprecated builtins | `@intFromEnum(x)` | use `@backingInt` or `@bitCast` |
 | Builtins the language dropped | `@setCold(true)` | removed in 0.14.0, use `@branchHint(.cold)` |

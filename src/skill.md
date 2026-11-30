@@ -103,7 +103,9 @@ or a decl literal written with no path (`.optimize = .ReleaseSafe`) is
 reported where the code says what it is a member of: an annotation,
 `T{ ... }`, an argument of a function whose parameter type is written, an
 assignment, a comparison. Not through an `anytype` parameter, such as the
-options of `b.dependency`. A
+options of `b.dependency`. A string literal that is a whole optimize flag,
+`"-Doptimize=ReleaseSafe"` or `"-OReleaseFast"`, is reported (use
+`"-Doptimize=safe"`); one in a shell script or a workflow is not seen. A
 name that is gone is reported as `removed` when the history zigdep is
 built with has it (releases from 0.11.0), with what took its place; one
 gone from a Zig newer than that history, or never in std, is left to the
