@@ -125,7 +125,9 @@ pub fn main(init: std.process.Init) !u8 {
     var stdout_writer: Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buffer);
     const out = &stdout_writer.interface;
 
-    const args = (try init.minimal.args.toSlice(arena))[1..];
+    const all = try init.minimal.args.toSlice(arena);
+    // Run with no argv at all, there is no name to step past.
+    const args = all[@min(1, all.len)..];
     const command = try parseArgs(arena, args);
     const from: From = switch (command) {
         .run => |run| .{ .zig_exe = run.zig_exe, .zig_lib_dir = run.zig_lib_dir },
@@ -623,7 +625,13 @@ fn summarize(checked: usize, since: ?[]const u8, world: *const World, found: zig
     if (since) |ref| std.debug.print("changed since {s} ", .{ref});
     std.debug.print("against ", .{});
     writeAgainst(world, found);
-    std.debug.print(", {f}\n", .{tally});
+    std.debug.print(", {f}", .{tally});
+    // Names declared in them are not checked, and nothing else says so.
+    const unparsed = world.index.unparsed;
+    if (unparsed > 0) std.debug.print("; {d} file{s} of the std read did not parse, so the names in {s} are not checked", .{
+        unparsed, if (unparsed == 1) "" else "s", if (unparsed == 1) "it" else "them",
+    });
+    std.debug.print("\n", .{});
 }
 
 /// What the code is judged against, on stderr: the Zig whose std was
@@ -1419,6 +1427,27 @@ test "--summary says on stderr what was checked, against which Zig, and what was
     const named = try runAsGiven(gpa, io, tmp.dir, &.{ "b.zig", "--summary", "--zig-lib-dir", lib_dir });
     defer named.deinit(gpa);
     try std.testing.expectEqualStrings(try arena.print("zigdep: checked 1 file against the std in {s}, no findings\n", .{found.std_dir}), named.stderr);
+}
+
+test "--summary says when a file of the std read did not parse" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "lib/std");
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib/std/std.zig", .data = "pub const os = @import(\"os.zig\");\n" });
+    // A release older than the parser: what it declares is not known.
+    try tmp.dir.writeFile(io, .{ .sub_path = "lib/std/os.zig", .data = "pub usingnamespace @import(\"std.zig\");\npub const x = 1;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "const std = @import(\"std\");\npub const y = std.os.x;\n" });
+
+    const ran = try runAsGiven(gpa, io, tmp.dir, &.{ "--summary", "--zig-lib-dir", "lib", "a.zig" });
+    defer ran.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, ran.term);
+    const lib_std = try Io.Dir.path.join(gpa, &.{ "lib", "std" });
+    defer gpa.free(lib_std);
+    const said = try gpa.print("zigdep: checked 1 file against the std in {s}, no findings; 1 file of the std read did not parse, so the names in it are not checked\n", .{lib_std});
+    defer gpa.free(said);
+    try std.testing.expectEqualStrings(said, ran.stderr);
 }
 
 test "--fix rewrites the renames and reports what is left; --dry-run shows the diff and writes nothing" {

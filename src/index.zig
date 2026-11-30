@@ -119,7 +119,9 @@ pub const Index = struct {
     /// Files that are in no directory, by the path they are given: the
     /// `builtin` module's source, which the compiler writes.
     given: std.StringHashMapUnmanaged([:0]const u8) = .empty,
-    /// The files that were there and did not parse.
+    /// The std's files that were there and did not parse, mended or not:
+    /// what is declared in them is not known. A project's are reported
+    /// where they are checked.
     unparsed: usize = 0,
     /// Mend a std file that does not parse as it is with all `mend.zig`
     /// knows, `usingnamespace` too: for the history, which reads every
@@ -590,7 +592,7 @@ pub const Index = struct {
         }
         if (tree.errors.len > 0) {
             tree.deinit(gpa);
-            index.unparsed += 1;
+            if (!in_project) index.unparsed += 1;
             if (index.tolerant) try index.unreadable.append(arena, path);
             return null;
         }
