@@ -59,4 +59,5 @@ zigdep --diff HEAD^1 --format github build.zig src
 
 When the history the job fetched does not have the commit, `--diff` exits
 2 and says so: it never passes for want of a commit to compare with.
-zigdep's own CI does not run these yet.
+zigdep's own CI runs the `--diff` line on every pull request: the
+`changed-lines` job in [ci.yml](../.github/workflows/ci.yml).

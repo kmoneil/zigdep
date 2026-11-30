@@ -56,6 +56,26 @@ jobs:
       - name: zig build test
         run: zig build test --summary all
 
+  # docs/ci.md's pull-request lines, run as it shows them: zigdep, built
+  # from this pull request, reports only what is on the lines it changed,
+  # each an annotation on its diff. (zig build test above holds the whole
+  # tree.) The checkout is the merge of the branch into its base; with
+  # fetch-depth 2 it has the merge's parents, and the base is HEAD^1.
+  changed-lines:
+    name: zigdep on the changed lines
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+      - name: zig build
+        run: zig build
+      - name: zigdep --diff HEAD^1
+        run: zig-out/bin/zigdep --diff HEAD^1 --format github build.zig src
+
   # The released binaries are built safe; fast is how a consuming repo may
   # build it from source.
   release-modes:
