@@ -22,6 +22,7 @@ const Index = @import("index.zig").Index;
 const Finding = @import("report.zig").Finding;
 const World = @import("world.zig").World;
 
+/// A builtin function some Zig deprecates, and what to use.
 pub const Row = struct {
     name: []const u8,
     /// What the language reference says to use.
@@ -67,6 +68,7 @@ const render_path = "zig/Ast/Render.zig";
 pub const Known = struct {
     held: [table.len]?Held = @splat(null),
 
+    /// How a row holds for the std read.
     pub const Held = struct {
         /// Whether this Zig's `zig fmt` rewrites it.
         fmt: bool,

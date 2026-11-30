@@ -309,7 +309,7 @@ const Walker = struct {
         if (params.len != 1 or tree.nodeTag(params[0]) != .string_literal) return null;
         const literal = tree.tokenSlice(tree.nodeMainToken(params[0]));
         const name = literal[1 .. literal.len - 1];
-        if (std.mem.endsWith(u8, name, ".zig")) return .{ .root = name, .container = try w.world.index.importedFrom(w.file, name) orelse return null };
+        if (std.mem.endsWith(u8, name, ".zig")) return .{ .root = name, .container = try w.world.index.imported(w.file, name) orelse return null };
         return .{ .root = name, .container = try w.world.root(name) orelse return null };
     }
 
@@ -836,14 +836,12 @@ const Walker = struct {
         return true;
     }
 
-    /// The member `name` of `in` that code in the file being checked can
-    /// use: a pub one, or any of the file's own.
     /// Checks what in `node` has a result type `node` gives it, the way a
     /// field, an enum tag or a decl literal is written with no path: the
     /// initializer of a declaration with a type, the fields of `T{ ... }`,
-    /// the elements of `[_]T{ ... }`,
-    /// the arguments of a call of a function the index has, the other side
-    /// of `==` and `!=`, and what is assigned to a value whose type is known.
+    /// the elements of `[_]T{ ... }`, the arguments of a call of a function
+    /// the index has, the other side of `==` and `!=`, and what is assigned
+    /// to a value whose type is known.
     fn checkResults(w: *Walker, node: Node.Index) Index.Error!void {
         const tree = w.tree;
         var call_buffer: [1]Node.Index = undefined;
@@ -1016,6 +1014,8 @@ const Walker = struct {
         return try w.arena.print(".{s}", .{tree.tokenSlice(tree.nodeMainToken(init_node))});
     }
 
+    /// The member `name` of `in` that code in the file being checked can
+    /// use: a pub one, or any of the file's own.
     fn memberOf(w: *const Walker, in: ContainerId, name: []const u8) ?DeclId {
         const index = w.world.index;
         const member = index.member(in, name) orelse return null;

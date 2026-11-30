@@ -52,15 +52,16 @@ pub const stub = frontmatter ++
 
 /// A topic of the guide: its `### ` heading and what follows it, up to
 /// the next.
-pub const Part = struct {
+const Part = struct {
     name: []const u8,
     text: []const u8,
 };
 
 /// The topics, in the guide's order.
-pub const Parts = struct {
+const Parts = struct {
     at: usize = parts_start,
 
+    /// The next topic, or null after the last.
     pub fn next(it: *Parts) ?Part {
         if (it.at >= parts_end) return null;
         const end = if (std.mem.findPos(u8, text[0..parts_end], it.at + 1, "\n### ")) |at| at + 1 else parts_end;

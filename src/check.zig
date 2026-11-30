@@ -18,6 +18,7 @@ const report = @import("report.zig");
 const Finding = report.Finding;
 const World = @import("world.zig").World;
 
+/// What checking a file can fail with.
 pub const Error = Index.Error || Writer.Error;
 
 /// What a run is narrowed to, for working through a large tree a part at
@@ -158,6 +159,7 @@ pub const Fixed = struct {
 /// made in what the outer one gives, the next time round.
 const max_passes = 6;
 
+/// What `fixSource` can fail with.
 pub const FixError = Index.Error || error{
     /// The text with the rewrites made does not parse, or there is still
     /// a use to rewrite however often they are made: a rewrite went

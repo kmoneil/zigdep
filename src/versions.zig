@@ -4,7 +4,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-pub const manifest_path = "tools/zig-versions.zon";
+const manifest_path = "tools/zig-versions.zon";
 
 /// A release, and the source tarball its standard library comes from.
 pub const Release = struct {

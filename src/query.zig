@@ -16,11 +16,12 @@ const DeclId = index_zig.DeclId;
 const markers = @import("markers.zig");
 const World = @import("world.zig").World;
 
+/// What answering `list` and `explain` can fail with.
 pub const Error = Index.Error || Writer.Error;
 
 /// Whether `name` is `prefix` or a name under it: `std.mem.find` is under
 /// `std.mem`, and `std.memory` is not.
-pub fn under(prefix: []const u8, name: []const u8) bool {
+fn under(prefix: []const u8, name: []const u8) bool {
     const rest = std.mem.cutPrefix(u8, name, prefix) orelse return false;
     return rest.len == 0 or rest[0] == '.';
 }
@@ -31,12 +32,14 @@ pub const Zig = struct {
     version: ?[]const u8,
     std_dir: []const u8,
 
+    /// The Zig, as a sentence names it, for `{f}`.
     pub fn format(zig: Zig, w: *Writer) Writer.Error!void {
         if (zig.version) |version| return w.print("Zig {s}", .{version});
         try w.print("the Zig whose std is {s}", .{zig.std_dir});
     }
 };
 
+/// The forms `zigdep list` writes in.
 pub const ListFormat = enum { text, md, json };
 
 /// One line of `zigdep list`, and one object of its JSON form.
@@ -116,8 +119,9 @@ fn writeRow(w: *Writer, item: Item) Writer.Error!void {
     try w.print("| `{s}` | ", .{item.item});
     if (item.replacement) |replacement| {
         // Code when it is one name, words when it is several.
-        const code = std.mem.findScalar(u8, replacement, ' ') == null;
-        try w.print("{s}{s}{s}", .{ if (code) "`" else "", replacement, if (code) "`" else "" });
+        if (std.mem.findScalar(u8, replacement, ' ') == null) {
+            try w.print("`{s}`", .{replacement});
+        } else try writeCell(w, replacement);
     } else if (item.reason) |reason| try writeCell(w, reason);
     try w.writeAll(" | ");
     if (item.removal) |removal| try w.print("{t} {s}", .{ removal.when, removal.version });

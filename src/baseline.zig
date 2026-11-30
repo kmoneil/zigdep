@@ -20,6 +20,7 @@ const Writer = std.Io.Writer;
 const Finding = @import("report.zig").Finding;
 const walk = @import("walk.zig");
 
+/// The baseline's file, read and written in the current directory.
 pub const file_name = "deprecated.baseline";
 
 const heading =
@@ -157,6 +158,7 @@ pub const Run = struct {
     /// named whole under it is held by its path from here.
     here: ?[]const u8 = null,
 
+    /// What a run does with the baseline.
     pub const Mode = enum {
         /// Pass over what the baseline holds.
         check,

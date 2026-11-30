@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+/// What a marker says a name is.
 pub const Class = enum {
     /// The declaration is deprecated: a use of it is reported.
     deprecated,
@@ -21,14 +22,17 @@ pub const Class = enum {
     foreign,
 };
 
+/// When std says a name goes.
 pub const Removal = struct {
     when: When,
     /// `0.18.0`, as written.
     version: []const u8,
 
+    /// In that release, or after it.
     pub const When = enum { after, in };
 };
 
+/// What a marker says: its class, what to use, and when it goes.
 pub const Marker = struct {
     class: Class,
     /// The one name the deprecating sentence gives in backticks, as it is

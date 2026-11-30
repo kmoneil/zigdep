@@ -5,6 +5,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
+/// The standard library to read, and how it was found.
 pub const Found = struct {
     /// The directory `std.zig` is in.
     std_dir: []const u8,
@@ -13,6 +14,7 @@ pub const Found = struct {
     version: ?[]const u8,
     how: How,
 
+    /// How it was found.
     pub const How = enum {
         /// `--zig-lib-dir`.
         flag,
@@ -26,6 +28,7 @@ pub const Found = struct {
     };
 };
 
+/// Where to look for it.
 pub const Options = struct {
     /// `--zig-lib-dir`: the directory that holds `std/`.
     lib_dir: ?[]const u8 = null,
@@ -35,6 +38,7 @@ pub const Options = struct {
     zig_exe: ?[]const u8 = null,
 };
 
+/// What finding it can fail with.
 pub const Error = error{
     /// No `zig` to run: not on the PATH, or not at the path given.
     ZigNotFound,

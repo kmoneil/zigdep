@@ -23,6 +23,7 @@ pub const Comment = struct {
     meaning: Meaning,
 };
 
+/// What an allow comment says, as `scan` reads it.
 pub const Meaning = union(enum) {
     /// Well formed: suppresses a report of the rule on the line below.
     allows: Rule,
