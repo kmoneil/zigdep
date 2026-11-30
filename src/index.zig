@@ -369,8 +369,8 @@ pub const Index = struct {
                 (if (pointer.size == .one) pointer.ast.child_type else return null)
             else
                 type_node;
-            if (try index.valueContainer(d.container, inner, 0) == null) return null;
-            return .{ .method = identifier(tree, tree.nodeData(callee).node_and_token[1]) };
+            const receiver = try index.valueContainer(d.container, inner, 0) orelse return null;
+            return .{ .method = .{ .name = identifier(tree, tree.nodeData(callee).node_and_token[1]), .in = receiver } };
         }
         const target = try index.valueDecl(d.container, callee, 0) orelse return null;
         if (target == id) return null;
@@ -380,8 +380,9 @@ pub const Index = struct {
     pub const Forward = union(enum) {
         /// `return other(a, b);`
         function: DeclId,
-        /// `return a.method(b);`: the method's name.
-        method: []const u8,
+        /// `return a.method(b);`: the method's name, and the container
+        /// of the type `a` is, where it is declared.
+        method: struct { name: []const u8, in: ContainerId },
     };
 
     /// The declaration `id` is another name for, when its initializer is a
@@ -1391,8 +1392,8 @@ test "forwardsTo: a function that only passes its parameters on, in their order"
     const print = index.member((try index.leadsTo(index.member(root, "mem").?)).?, "print").?;
 
     try std.testing.expectEqual(print, (try index.forwardsTo(index.member(root, "bufPrint").?)).?.function);
-    try std.testing.expectEqualStrings("print", (try index.forwardsTo(index.member(root, "allocPrint").?)).?.method);
-    try std.testing.expectEqualStrings("print", (try index.forwardsTo(index.member(root, "byPointer").?)).?.method);
+    try std.testing.expectEqualStrings("print", (try index.forwardsTo(index.member(root, "allocPrint").?)).?.method.name);
+    try std.testing.expectEqualStrings("print", (try index.forwardsTo(index.member(root, "byPointer").?)).?.method.name);
     // Not the same call: another order, another argument, one twice, one
     // left out, more in the body, or the result changed.
     for ([_][]const u8{ "swapped", "extra", "twice", "dropped", "more", "cast" }) |name| {

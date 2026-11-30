@@ -156,10 +156,34 @@ pub fn replacement(arena: Allocator, index: *Index, reach: *const Reach, id: Dec
 }
 
 /// Whether `a` and `b` are two names for one container: `std.fs.path` and
-/// `std.Io.Dir.path`, each an import of the same file.
+/// `std.Io.Dir.path`, each an import of the same file. Only names for the
+/// container as it is count: `Map(u8)` and `Map(u64)` lead to one for the
+/// index, which does not read a call's arguments, and are two types.
 fn sameContainer(index: *Index, a: DeclId, b: DeclId) Index.Error!bool {
+    if (!try namesContainer(index, a) or !try namesContainer(index, b)) return false;
     const container = try index.leadsTo(a) orelse return false;
     return container == try index.leadsTo(b);
+}
+
+/// Whether `id` is a name for a container as it is: an `@import`, a
+/// container written out, or an alias of one. Not a function, nor what a
+/// call gives, which hangs on what it is given.
+fn namesContainer(index: *Index, id: DeclId) Index.Error!bool {
+    var at = id;
+    for (0..8) |_| {
+        const d = index.decl(at);
+        if (d.kind != .constant) return false;
+        const tree = &index.fileOf(at).tree;
+        const init_node = (tree.fullVarDecl(d.node) orelse return false).ast.init_node.unwrap() orelse return false;
+        var buffer: [2]std.zig.Ast.Node.Index = undefined;
+        if (tree.fullContainerDecl(&buffer, init_node) != null) return true;
+        switch (tree.nodeTag(init_node)) {
+            .builtin_call_two, .builtin_call_two_comma => if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(init_node)), "@import")) return true,
+            else => {},
+        }
+        at = try index.aliasOf(at) orelse return false;
+    }
+    return false;
 }
 
 /// What to write in place of `id`, whose marker is `marker`. An alias is
@@ -177,18 +201,23 @@ pub fn replacementFor(arena: Allocator, index: *Index, reach: *const Reach, id: 
     };
     var named = try replacement(arena, index, reach, id, marker.replacement orelse return null);
     if (forward) |to| switch (to) {
-        .method => |name| named.method = name,
+        .method => |method| named.method = method.name,
         .function => {},
     };
     return named;
 }
 
 /// What the function `id` passes its parameters on to, when that is a
-/// name to write in its place: pub, and not marked itself.
+/// name to write in its place: pub, and not marked itself. A method that
+/// cannot be found to say so is not one.
 fn forwarded(arena: Allocator, index: *Index, id: DeclId) Index.Error!?Index.Forward {
     const forward = try index.forwardsTo(id) orelse return null;
     switch (forward) {
-        .method => return forward,
+        .method => |to| {
+            const method = index.member(to.in, to.name) orelse return null;
+            if (try marked(arena, index, method)) return null;
+            return forward;
+        },
         .function => |called| {
             const target = try publicName(index, called) orelse return null;
             if (try marked(arena, index, target)) return null;
@@ -310,7 +339,7 @@ fn forwardNote(arena: Allocator, index: *Index, id: DeclId, instead: ?Replacemen
     const forward = try forwarded(arena, index, id) orelse return null;
     switch (forward) {
         .function => return if (instead != null and instead.?.renames) "forwards" else null,
-        .method => |name| return try arena.print("forwards to .{s}", .{name}),
+        .method => |method| return try arena.print("forwards to .{s}", .{method.name}),
     }
 }
 
@@ -405,6 +434,57 @@ const fixture = [_]index_zig.Source.MemoryFile{
     \\
     },
 };
+
+test "replacementFor: a call's type is no rename, and a marked method is no forward" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text =
+        \\pub fn Map(comptime T: type) type {
+        \\    return struct { x: T };
+        \\}
+        \\/// Deprecated; use `Wide`.
+        \\pub const Narrow = Map(u8);
+        \\pub const Wide = Map(u64);
+        \\pub fn Aligned(comptime T: type, comptime a: ?u8) type {
+        \\    _ = a;
+        \\    return struct { x: T };
+        \\}
+        \\/// Deprecated; use `Aligned`.
+        \\pub fn Plain(comptime T: type) type {
+        \\    return Aligned(T, null);
+        \\}
+        \\pub const Gpa = struct {
+        \\    /// Deprecated; use `print2`.
+        \\    pub fn print(gpa: Gpa, n: usize) void {
+        \\        _ = gpa;
+        \\        _ = n;
+        \\    }
+        \\    pub fn print2(gpa: Gpa, n: usize) void {
+        \\        _ = gpa;
+        \\        _ = n;
+        \\    }
+        \\};
+        \\/// Deprecated; use `Gpa.print2`.
+        \\pub fn allocPrint(gpa: Gpa, n: usize) void {
+        \\    return gpa.print(n);
+        \\}
+        \\
+    }} });
+    defer index.deinit();
+    const root = (try index.addModule("std", "std.zig")).?;
+    const reach: Reach = try .build(arena, &index, &.{.{ .name = "std", .container = root }});
+    // `Map(u8)` for `Map(u64)` compiles and is another type; `Plain(u8)` for
+    // `Aligned(u8)` does not compile.
+    for ([_][]const u8{ "Narrow", "Plain", "allocPrint" }) |name| {
+        const id = index.member(root, name).?;
+        const replacement_of = (try replacementFor(arena, &index, &reach, id, (try markerOf(arena, &index, id)).?)).?;
+        try std.testing.expect(!replacement_of.renames);
+        // What the doc says, for a person to write.
+        try std.testing.expectEqual(null, replacement_of.method);
+    }
+}
 
 test "the catalog of a small std: paths, classes and replacements as a user writes them" {
     const gpa = std.testing.allocator;
