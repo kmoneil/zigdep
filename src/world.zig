@@ -140,9 +140,17 @@ pub const World = struct {
     pub fn usageOf(world: *World, container: ContainerId) Index.Error!?overlay.Usage {
         if (world.usage == null) {
             var map: std.AutoHashMapUnmanaged(ContainerId, overlay.Usage) = .empty;
-            for (try overlay.usageFor(world.arena, overlay.data, world.zig_version)) |entry| {
+            // The release judged against: with --zig, not the std read.
+            for (try overlay.usageFor(world.arena, overlay.data, world.judgedVersion())) |entry| {
                 const id = try overlay.resolve(world, entry.path) orelse continue;
-                try map.put(world.arena, try world.index.leadsTo(id) orelse continue, entry);
+                const deprecated_for = try world.index.leadsTo(id) orelse continue;
+                // Only where the std read has what it says to use: a std
+                // named by its directory says no version, and one from
+                // before `.empty` must not be told to write it.
+                if (std.mem.cutPrefix(u8, entry.use, ".")) |decl| {
+                    if (world.index.member(deprecated_for, decl) == null) continue;
+                }
+                try map.put(world.arena, deprecated_for, entry);
             }
             world.usage = map;
         }
@@ -151,7 +159,7 @@ pub const World = struct {
 
     /// The overlay's hint for the deprecated `path`, where std gives none.
     pub fn hint(world: *const World, path: []const u8) ?[]const u8 {
-        return overlay.hintFor(overlay.data, path, world.zig_version);
+        return overlay.hintFor(overlay.data, path, world.judgedVersion());
     }
 
     /// The zig that writes the `builtin` module, and what running it takes.
