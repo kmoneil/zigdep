@@ -481,8 +481,11 @@ const Walker = struct {
     }
 
     /// A finding for the names after what of `path` resolves, up to `node`
-    /// from `site`, when the history has them gone by the release this std
-    /// is. Says whether there was one.
+    /// from `site`, which this std does not have. They are judged as a path
+    /// that resolves is: with `--zig`, as far as the release judged against
+    /// has them, a name it keeps as a compile error; then a name after
+    /// those that the history has gone; then, with `--zig`, a name it marks
+    /// deprecated, as `report` reports one. Says whether there was one.
     fn reportGoneByHistory(w: *Walker, node: Node.Index, site: Node.Index, path: Path) Index.Error!bool {
         const in = path.container orelse return false;
         const names = try w.namesAfter(node, site);
@@ -490,38 +493,76 @@ const Walker = struct {
         // There, and not reached by a pub path: not the history's to say.
         if (w.world.index.member(in, index_zig.identifier(w.tree, names[0])) != null) return false;
         const past = try w.world.history() orelse return false;
+        // Each path up to each name: `std.io`, `std.io.getStdOut`.
+        const items = try w.arena.alloc([]const u8, names.len);
+        for (items, 1..) |*item, length| item.* = try w.joined(try w.writtenTo(path, path.decls.len), names[0..length]);
+        // As far as the release judged against has them, none without
+        // `--zig`: up to the longest it holds. The history does not hold a
+        // path every release had unmarked (`std.mem`), so one above that is
+        // taken to be there too.
+        var had = names.len;
+        while (had > 0 and w.world.pathAtTarget(items[had - 1]) == null) had -= 1;
+        if (try w.reportTombstoneAtTarget(names[0..had], items[0..had])) return true;
         // The longest that the history has gone: `std.io.getStdOut` before
         // `std.io`.
-        const base = try w.writtenTo(path, path.decls.len);
         var length = names.len;
-        while (length > 0) : (length -= 1) {
-            var item: std.ArrayList(u8) = .empty;
-            try item.appendSlice(w.arena, base);
-            for (names[0..length]) |token| try item.print(w.arena, ".{s}", .{index_zig.identifier(w.tree, token)});
-            if (try w.reportAtTarget(names[0], item.items)) |reported| return reported;
-            const gone = history.goneBy(past.table, item.items, past.release) orelse continue;
-            try w.addGone(names[0], item.items, gone, past.table);
+        while (length > had) : (length -= 1) {
+            const gone = history.goneBy(past.table, items[length - 1], past.release) orelse continue;
+            // At the first name that went: `io` of `std.io.getStdOut`, and
+            // `split` of `std.mem.split`, `std.mem` being there still.
+            var went = had;
+            while (went + 1 < length and history.goneBy(past.table, items[went], past.release) == null) went += 1;
+            try w.addGone(names[went], items[length - 1], gone, past.table);
+            return true;
+        }
+        return w.reportDeprecatedAtTarget(names[0..had], items[0..had]);
+    }
+
+    /// `base` and the names at `tokens` after it, joined by dots.
+    fn joined(w: *Walker, base: []const u8, tokens: []const Ast.TokenIndex) Allocator.Error![]const u8 {
+        var text: std.ArrayList(u8) = .empty;
+        try text.appendSlice(w.arena, base);
+        for (tokens) |token| try text.print(w.arena, ".{s}", .{index_zig.identifier(w.tree, token)});
+        return text.items;
+    }
+
+    /// With `--zig`, a finding at the first of `names`, each the last name
+    /// of the path in `items` beside it, that the release judged against
+    /// keeps as a compile error. Says whether there was one.
+    fn reportTombstoneAtTarget(w: *Walker, names: []const Ast.TokenIndex, items: []const []const u8) Allocator.Error!bool {
+        for (names, items) |token, item| {
+            const marker = w.world.markerAt(w.world.pathAtTarget(item) orelse continue, .tombstone) orelse continue;
+            try w.addRemoved(token, item, try w.tombstoneMessage(item, marker), marker.replacement);
             return true;
         }
         return false;
     }
 
-    /// With `--zig`, for `item`, a std path this std does not have that
-    /// the release judged against does: a finding at `token` when it was
-    /// deprecated there or a compile error, and whether there was one.
-    /// Null when there is no target, or it does not have `item`.
-    fn reportAtTarget(w: *Walker, token: Ast.TokenIndex, item: []const u8) Allocator.Error!?bool {
-        const said = w.world.pathAtTarget(item) orelse return null;
-        if (w.world.markerAt(said, .tombstone)) |marker| {
-            try w.addRemoved(token, item, try w.tombstoneMessage(item, marker), marker.replacement);
-            return true;
+    /// With `--zig`, the finding `report` makes for a path, for `items`,
+    /// each up to the name of `names` beside it, which the release judged
+    /// against has: at the first it marks deprecated, saying what the last
+    /// of them that names a replacement says. Says whether there was one.
+    fn reportDeprecatedAtTarget(w: *Walker, names: []const Ast.TokenIndex, items: []const []const u8) Allocator.Error!bool {
+        var first: ?usize = null;
+        var chosen: ?markers.Marker = null;
+        var chosen_at: usize = 0;
+        for (items, 0..) |item, i| {
+            const marker = w.world.markerAt(w.world.pathAtTarget(item) orelse continue, .deprecated) orelse continue;
+            if (first == null) first = i;
+            // A replacement is a whole path: the last that names one.
+            const replaced = if (chosen) |c| c.replacement != null else false;
+            if (marker.replacement != null or !replaced) {
+                chosen = marker;
+                chosen_at = i;
+            }
         }
-        const marker = w.world.markerAt(said, .deprecated) orelse return false;
+        const at = first orelse return false;
+        const marker = chosen.?;
         const deprecation: World.Deprecation = .{
             .marker = marker,
             .replacement = if (marker.replacement) |text| .{ .text = text, .resolved = .none } else null,
         };
-        try w.add(token, item, item, deprecation, .exact, .{ .left = .not_read });
+        try w.add(names[at], items[chosen_at], items[chosen_at], deprecation, .exact, .{ .left = .not_read });
         return true;
     }
 

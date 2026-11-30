@@ -1705,8 +1705,8 @@ test "no zig found: judged against build.zig.zon's release by the history alone,
     defer zon.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, zon.term);
     try std.testing.expectEqualStrings(
-        \\a.zig:3:13: removed: std.mem.split was removed in 0.15.1 (deprecated since 0.11.0), use std.mem.splitSequence
-        \\a.zig:4:16: deprecated: std.mem.indexOf, use std.mem.find
+        \\a.zig:3:17: removed: std.mem.split was removed in 0.15.1 (deprecated since 0.11.0), use std.mem.splitSequence
+        \\a.zig:4:20: deprecated: std.mem.indexOf, use std.mem.find
         \\
     , zon.stdout);
     try std.testing.expectEqualStrings("zigdep: no zig found, so judging against Zig 0.16.0 (build.zig.zon's minimum_zig_version) as zigdep's history has it, with no standard library: only std names written out in full are checked, and nothing of `builtin`\n", zon.stderr);
@@ -1714,7 +1714,7 @@ test "no zig found: judged against build.zig.zon's release by the history alone,
     // --zig names the release over the zon's.
     const named = try runWith(gpa, io, tmp.dir, &.{ "--zig", "0.12.0", "--summary", "a.zig" }, &environment);
     defer named.deinit(gpa);
-    try std.testing.expectEqualStrings("a.zig:3:13: deprecated: std.mem.split, use std.mem.splitSequence\n", named.stdout);
+    try std.testing.expectEqualStrings("a.zig:3:17: deprecated: std.mem.split, use std.mem.splitSequence\n", named.stdout);
     try std.testing.expectEqualStrings("zigdep: checked 1 file against Zig 0.12.0 as zigdep's history has it, with no zig found and no standard library read, 1 finding (deprecated 1)\n", named.stderr);
 
     // The zon is read as ZON: a comment that names the field is not it.
