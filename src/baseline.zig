@@ -51,7 +51,9 @@ pub const Baseline = struct {
             var fields = std.mem.splitScalar(u8, line, '\t');
             const path = fields.next().?;
             const item = fields.next() orelse return error.BadBaseline;
-            const count = std.fmt.parseInt(usize, fields.next() orelse return error.BadBaseline, 10) catch return error.BadBaseline;
+            // No file zigdep reads, at most maxInt(u32) bytes, has more
+            // uses than that, and held to it no sum of counts can overflow.
+            const count = std.fmt.parseInt(u32, fields.next() orelse return error.BadBaseline, 10) catch return error.BadBaseline;
             if (fields.next() != null or path.len == 0 or item.len == 0 or count == 0) return error.BadBaseline;
             try baseline.set(arena, path, item, count);
         }
@@ -87,9 +89,22 @@ pub const Baseline = struct {
         }
     }
 
+    /// A path or a name the file's form cannot hold, if there is one: one
+    /// with a tab or a line break, which split it, or a path starting with
+    /// `#`, which would be read back as a comment.
+    pub fn unwritable(baseline: *const Baseline) ?[]const u8 {
+        for (baseline.files.keys(), baseline.files.values()) |path, file| {
+            if (path[0] == '#' or std.mem.findAny(u8, path, "\t\r\n") != null) return path;
+            for (file.keys()) |item| {
+                if (std.mem.findAny(u8, item, "\t\r\n") != null) return item;
+            }
+        }
+        return null;
+    }
+
     /// How many uses it holds, of how many names in how many files.
-    pub fn totals(baseline: *const Baseline) struct { uses: usize, entries: usize, files: usize } {
-        var uses: usize = 0;
+    pub fn totals(baseline: *const Baseline) struct { uses: u64, entries: usize, files: usize } {
+        var uses: u64 = 0;
         var entries: usize = 0;
         var files: usize = 0;
         for (baseline.files.values()) |file| {
@@ -284,11 +299,42 @@ test "parse: a line that is not a baseline's is named" {
         "# ok\nsrc/a.zig\tstd.mem.indexOf\t2\textra\n",
         "# ok\nsrc/a.zig\tstd.mem.indexOf\t0\n",
         "# ok\n\tstd.mem.indexOf\t1\n",
+        // More than any file read can have.
+        "# ok\nsrc/a.zig\tstd.mem.indexOf\t4294967296\n",
     }) |text| {
         var bad: usize = 0;
         try std.testing.expectError(error.BadBaseline, Baseline.parse(arena, text, &bad));
         try std.testing.expectEqual(2, bad);
     }
+}
+
+test "parse and totals: the largest counts it takes add up" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bad: usize = 0;
+    const baseline = try Baseline.parse(arena, "a.zig\tstd.old\t4294967295\nb.zig\tstd.old\t4294967295\n", &bad);
+    try std.testing.expectEqual(2 * @as(u64, std.math.maxInt(u32)), baseline.totals().uses);
+}
+
+test "unwritable: a path or name the form cannot hold" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][2][]const u8{
+        .{ "t\tab.zig", "std.old" },
+        .{ "a\nb.zig", "std.old" },
+        .{ "#hash.zig", "std.old" },
+        .{ "ok.zig", "x (tab\t.zig)" },
+    }) |pair| {
+        var baseline: Baseline = .{};
+        try baseline.set(arena, "fine.zig", "std.old", 1);
+        try baseline.set(arena, pair[0], pair[1], 1);
+        try std.testing.expectEqualStrings(if (std.mem.eql(u8, pair[0], "ok.zig")) pair[1] else pair[0], baseline.unwritable().?);
+    }
+    var fine: Baseline = .{};
+    try fine.set(arena, "src/a b.zig", "std.old", 1);
+    try std.testing.expectEqual(null, fine.unwritable());
 }
 
 test "Run.take: a check passes over what is held, and reports every use of a name there is more of" {

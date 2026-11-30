@@ -300,6 +300,12 @@ fn openBaseline(arena: std.mem.Allocator, io: Io, mode: baseline.Run.Mode) !?bas
     with.held = baseline.Baseline.parse(arena, text, &bad_line) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         error.BadBaseline => {
+            // What it held cannot be read, so an update takes in all
+            // there is, as it does where there is none.
+            if (mode == .update) {
+                std.debug.print("zigdep: {s}:{d}: not a line of a baseline, so it is written anew from what is found\n", .{ baseline.file_name, bad_line });
+                return with;
+            }
             std.debug.print("zigdep: {s}:{d}: not a line of a baseline, which is a file, a name and a count with tabs between: zigdep --update-baseline writes it anew\n", .{ baseline.file_name, bad_line });
             return null;
         },
@@ -333,7 +339,7 @@ fn closeBaseline(io: Io, with: *baseline.Run, run: Run, world: *World) !bool {
     if (run.only.prefix != null or run.only.removed_by != null) return true;
     const fell = try with.fell();
     if (fell.len == 0) return true;
-    var gone: usize = 0;
+    var gone: u64 = 0;
     for (fell, 0..) |change, i| {
         gone += change.held - change.now;
         if (i < fell_shown) std.debug.print("zigdep: {s}: {d} use{s} of {s} now, and {s} holds {d}\n", .{
@@ -354,7 +360,7 @@ fn refusedRise(with: *const baseline.Run, run: Run) !bool {
     if (!with.existed or run.raise) return false;
     const rose = try with.rose();
     if (rose.len == 0) return false;
-    var more: usize = 0;
+    var more: u64 = 0;
     for (rose, 0..) |change, i| {
         more += change.now - change.held;
         if (i < fell_shown) std.debug.print("zigdep: {s}: {d} use{s} of {s}, and {s} holds {d}\n", .{
@@ -373,9 +379,15 @@ fn refusedRise(with: *const baseline.Run, run: Run) !bool {
 fn writeBaseline(io: Io, with: *baseline.Run) !bool {
     const arena = with.arena;
     const next = try with.updated();
+    if (next.unwritable()) |name| {
+        std.debug.print("zigdep: {s} is not written: it cannot hold '{s}', which has a tab or a line break in it or starts with #: rename it, or leave it out with --exclude\n", .{ baseline.file_name, name });
+        return false;
+    }
     var text: Io.Writer.Allocating = .init(arena);
     try next.write(arena, &text.writer);
-    Io.Dir.cwd().writeFile(io, .{ .sub_path = baseline.file_name, .data = text.written() }) catch |err| switch (err) {
+    // Whole or not at all: a baseline cut short by a full disk would read,
+    // and fail the next check on every use it lost.
+    replaceFile(io, baseline.file_name, text.written()) catch |err| switch (err) {
         error.Canceled => |e| return e,
         else => {
             std.debug.print("zigdep: {s}: {t}\n", .{ baseline.file_name, err });
@@ -475,12 +487,17 @@ fn isSymlink(io: Io, path: []const u8) Io.Cancelable!bool {
     return stat.kind == .sym_link;
 }
 
-/// Writes `text` over the file at `path`, whole or not at all: to a file
-/// beside it, which then takes its name and its permissions.
+/// Writes `text` as the file at `path`, whole or not at all: to a file
+/// beside it, which then takes its name, and the permissions of the file
+/// it replaces when there is one.
 fn replaceFile(io: Io, path: []const u8, text: []const u8) !void {
     const cwd = Io.Dir.cwd();
-    const stat = try cwd.statFile(io, path, .{});
-    var atomic = try cwd.createFileAtomic(io, path, .{ .permissions = stat.permissions, .replace = true });
+    var options: Io.Dir.CreateFileAtomicOptions = .{ .replace = true };
+    if (cwd.statFile(io, path, .{})) |stat| options.permissions = stat.permissions else |err| switch (err) {
+        error.FileNotFound => {},
+        else => |e| return e,
+    }
+    var atomic = try cwd.createFileAtomic(io, path, options);
     defer atomic.deinit(io);
     var buffer: [4096]u8 = undefined;
     var writer = atomic.file.writer(io, &buffer);
@@ -1501,6 +1518,69 @@ fn diffSource(comptime last: []const u8, comptime allowed: bool) []const u8 {
         "    _ = std.mem.indexOf(u8, text, \"x\");\n" ++
         "    return std.mem.indexOf(u8, text[a..], " ++ last ++ ");\n" ++
         "}\n";
+}
+
+test "a baseline that is hand-edited, cut short, or cannot hold a path: no crash, no torn file, advice that works" {
+    const io = std.testing.io;
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source = "const std = @import(\"std\");\nconst a = std.mem.indexOf;\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = source });
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.zig", .data = source });
+
+    // The largest counts it takes: their sums do not overflow.
+    try tmp.dir.writeFile(io, .{ .sub_path = baseline.file_name, .data = "a.zig\tstd.mem.indexOf\t4294967295\nb.zig\tstd.mem.indexOf\t4294967295\n" });
+    const huge = try runIn(gpa, io, tmp.dir, &.{ "--check", "a.zig", "b.zig" });
+    defer huge.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, huge.term);
+    try std.testing.expect(std.mem.endsWith(u8, huge.stderr, "holds 8589934588 uses that are gone: zigdep --update-baseline takes it down to what is left\n"));
+
+    // One it cannot read: the check's advice is what an update does.
+    try tmp.dir.writeFile(io, .{ .sub_path = baseline.file_name, .data = "a.zig\tstd.mem.indexOf\tlots\n" });
+    const unread = try runIn(gpa, io, tmp.dir, &.{ "--check", "a.zig" });
+    defer unread.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, unread.term);
+    try std.testing.expect(std.mem.endsWith(u8, unread.stderr, "zigdep --update-baseline writes it anew\n"));
+    const anew = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", "a.zig" });
+    defer anew.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, anew.term);
+    try std.testing.expectEqualStrings(
+        \\zigdep: deprecated.baseline:1: not a line of a baseline, so it is written anew from what is found
+        \\zigdep: wrote deprecated.baseline: 1 use of deprecated names in 1 file
+        \\
+    , anew.stderr);
+    const passes = try runIn(gpa, io, tmp.dir, &.{ "--check", "a.zig" });
+    defer passes.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, passes.term);
+
+    // A path its form cannot hold: not written, and said.
+    try tmp.dir.writeFile(io, .{ .sub_path = "#hash.zig", .data = source });
+    const held = try tmp.dir.readFileAlloc(io, baseline.file_name, gpa, .limited(1 << 16));
+    defer gpa.free(held);
+    const hash = try runIn(gpa, io, tmp.dir, &.{ "--update-baseline", "--raise", "a.zig", "#hash.zig" });
+    defer hash.deinit(gpa);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, hash.term);
+    try std.testing.expectEqualStrings("zigdep: deprecated.baseline is not written: it cannot hold '#hash.zig', which has a tab or a line break in it or starts with #: rename it, or leave it out with --exclude\n", hash.stderr);
+    const unchanged = try tmp.dir.readFileAlloc(io, baseline.file_name, gpa, .limited(1 << 16));
+    defer gpa.free(unchanged);
+    try std.testing.expectEqualStrings(held, unchanged);
+
+    // A write that fails partway leaves the baseline as it was: here, no
+    // file may grow past 0 bytes.
+    if (@import("builtin").target.os.tag == .windows) return;
+    const exe = try Io.Dir.cwd().realPathFileAlloc(io, test_options.zigdep_exe, gpa);
+    defer gpa.free(exe);
+    const script = try gpa.print("ulimit -f 0; trap '' XFSZ; exec '{s}' --update-baseline --raise --zig-exe '{s}' b.zig", .{ exe, test_options.zig_exe });
+    defer gpa.free(script);
+    const cut = try std.process.run(gpa, io, .{ .argv = &.{ "/bin/sh", "-c", script }, .cwd = .{ .dir = tmp.dir } });
+    defer gpa.free(cut.stdout);
+    defer gpa.free(cut.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, cut.term);
+    try std.testing.expect(std.mem.startsWith(u8, cut.stderr, "zigdep: deprecated.baseline: "));
+    const after = try tmp.dir.readFileAlloc(io, baseline.file_name, gpa, .limited(1 << 16));
+    defer gpa.free(after);
+    try std.testing.expectEqualStrings(held, after);
 }
 
 test "--diff: what is on a line changed since a commit, all of a file git does not track, and the allow comments the change left" {
