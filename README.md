@@ -324,6 +324,18 @@ the resolver. Before a release, `scripts/read-sample.sh` picks fifty
 findings at random, exact and inferred, each with the lines above it, to
 be read by hand and marked right or wrong.
 
+A read sample says whether findings are right, not what is missing.
+`scripts/ground-truth/` asks the compiler: every deprecated declaration
+of the installed std is made a `@compileError` in a copy of the lib dir
+(a function an inline one, so each call errors where it is), its value
+kept under a twin's name; each round compiles a project against the copy
+and rewrites each use the compiler names to the twin, until a round names
+none, and then the uses are held to zigdep's findings. Only code the
+build analyses counts, and the project is one of the user's own, since
+building it runs its build.zig. On memcap (37 files, 103 findings) it saw
+83 uses and zigdep reported 82; the one missed, an enum literal in
+`[_]T{ ... }`, is now found.
+
 `tools/fetch-std` fetches the standard library of every release
 `tools/zig-versions.zon` names into `_std/<version>/`, each tarball
 checked against the SHA-256 pinned there before anything in it is read,

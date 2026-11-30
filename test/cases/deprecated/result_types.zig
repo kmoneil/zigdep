@@ -7,6 +7,10 @@ const builtin = @import("builtin");
 /// An annotation: a decl literal std marks, and what it is to be.
 pub const fast: std.lang.Optimize = .ReleaseFast;
 
+/// The elements of an array of a type written out (memcap's build.zig had
+/// one, found by the compiler-as-ground-truth spike).
+pub const modes = [_]std.lang.Optimize{ .safe, .ReleaseSmall };
+
 pub fn build(b: *std.Build) void {
     // An argument of a std function whose parameter type the index has,
     // a field of it, and a union's field in that.
@@ -26,6 +30,7 @@ pub fn build(b: *std.Build) void {
 // error
 //
 // :8:38: error: deprecated: std.lang.Optimize.ReleaseFast, use .fast
-// :14:33: error: deprecated: std.Build.LazyPath.cwd_relative, use std.Build.Graph.cwdRelativePath
-// :15:22: error: deprecated: std.lang.Optimize.ReleaseSafe, use .safe
-// :20:18: error: deprecated: std.Build.Step.Run.StdIo.zig_test, use std.Build.Step.Run.StdIo.protocol
+// :12:49: error: deprecated: std.lang.Optimize.ReleaseSmall, use .small
+// :18:33: error: deprecated: std.Build.LazyPath.cwd_relative, use std.Build.Graph.cwdRelativePath
+// :19:22: error: deprecated: std.lang.Optimize.ReleaseSafe, use .safe
+// :24:18: error: deprecated: std.Build.Step.Run.StdIo.zig_test, use std.Build.Step.Run.StdIo.protocol

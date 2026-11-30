@@ -829,21 +829,17 @@ const Walker = struct {
     /// Checks what in `node` has a result type `node` gives it, the way a
     /// field, an enum tag or a decl literal is written with no path: the
     /// initializer of a declaration with a type, the fields of `T{ ... }`,
+    /// the elements of `[_]T{ ... }`,
     /// the arguments of a call of a function the index has, the other side
     /// of `==` and `!=`, and what is assigned to a value whose type is known.
     fn checkResults(w: *Walker, node: Node.Index) Index.Error!void {
         const tree = w.tree;
-        var buffer: [2]Node.Index = undefined;
         var call_buffer: [1]Node.Index = undefined;
         if (tree.fullVarDecl(node)) |decl| {
             const expected = try w.typeAt(decl.ast.type_node.unwrap() orelse return) orelse return;
             return w.checkResult(decl.ast.init_node.unwrap() orelse return, expected, .exact);
         }
-        if (tree.fullStructInit(&buffer, node)) |init| {
-            const expected = try w.typeAt(init.ast.type_expr.unwrap() orelse return) orelse return;
-            if (init.ast.fields.len == 0) try w.checkDefault(node, expected, .exact);
-            return w.checkFields(init.ast.fields, expected, .exact);
-        }
+        if (try w.checkInit(node)) return;
         if (tree.fullCall(&call_buffer, node)) |call| return w.checkArguments(call);
         switch (tree.nodeTag(node)) {
             .equal_equal, .bang_equal => {
@@ -858,6 +854,24 @@ const Walker = struct {
             },
             else => {},
         }
+    }
+
+    /// Checks `node` if it is `T{ ... }` or `[_]T{ ... }`, the fields of the
+    /// one and the elements of the other as T says. Says whether it was one.
+    fn checkInit(w: *Walker, node: Node.Index) Index.Error!bool {
+        const tree = w.tree;
+        var buffer: [2]Node.Index = undefined;
+        if (tree.fullStructInit(&buffer, node)) |init| {
+            const expected = try w.typeAt(init.ast.type_expr.unwrap() orelse return true) orelse return true;
+            if (init.ast.fields.len == 0) try w.checkDefault(node, expected, .exact);
+            try w.checkFields(init.ast.fields, expected, .exact);
+            return true;
+        }
+        const init = tree.fullArrayInit(&buffer, node) orelse return false;
+        const array_type = tree.fullArrayType(init.ast.type_expr.unwrap() orelse return true) orelse return true;
+        const expected = try w.typeAt(array_type.ast.elem_type) orelse return true;
+        for (init.ast.elements) |element| try w.checkResult(element, expected, .exact);
+        return true;
     }
 
     /// Checks `node`, whose result type is `expected`, if it is written
