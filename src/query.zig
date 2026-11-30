@@ -63,23 +63,33 @@ fn items(arena: Allocator, world: *World, prefix: ?[]const u8) Index.Error![]Ite
     // Both modules, where there is a zig to ask for the second.
     _ = try world.root("builtin");
     for (try catalog.entries(arena, world.index, try world.paths())) |entry| {
-        if (entry.marker.class != .deprecated) continue;
-        if (prefix) |p| if (!under(p, entry.path)) continue;
-        try all.append(arena, .{
-            .item = entry.path,
-            .replacement = if (entry.replacement) |r| r.text else null,
-            .reason = if (entry.replacement == null) entry.marker.reason else null,
-            .removal = entry.marker.removal,
-            .declared = if (entry.line > 0) try arena.print("{s}:{d}", .{ entry.file, entry.line }) else null,
-        });
+        if (entry.marker.class != .deprecated or !wanted(prefix, entry.path)) continue;
+        try all.append(arena, try itemOf(arena, entry));
     }
     const known = try world.builtins();
     for (builtins.table, known.held) |row, held| {
-        if (held == null) continue;
-        if (prefix) |p| if (!std.mem.eql(u8, p, row.name)) continue;
+        // A builtin's name has no dots: under a name, it is that name.
+        if (held == null or !wanted(prefix, row.name)) continue;
         try all.append(arena, .{ .item = row.name, .replacement = row.use });
     }
     return all.items;
+}
+
+/// Whether `name` is one `list` asked for: all of them, or `prefix` and
+/// what is under it.
+fn wanted(prefix: ?[]const u8, name: []const u8) bool {
+    return under(prefix orelse return true, name);
+}
+
+/// The line `list` writes for `entry`.
+fn itemOf(arena: Allocator, entry: catalog.Entry) Allocator.Error!Item {
+    return .{
+        .item = entry.path,
+        .replacement = if (entry.replacement) |r| r.text else null,
+        .reason = if (entry.replacement == null) entry.marker.reason else null,
+        .removal = entry.marker.removal,
+        .declared = if (entry.line > 0) try arena.print("{s}:{d}", .{ entry.file, entry.line }) else null,
+    };
 }
 
 /// Writes every name `world`'s Zig deprecates, a line each. Returns how
@@ -143,6 +153,7 @@ fn writeCell(w: *Writer, text: []const u8) Writer.Error!void {
 pub fn explain(arena: Allocator, world: *World, zig: Zig, name: []const u8, w: *Writer) Error!bool {
     if (std.mem.startsWith(u8, name, "@")) return explainBuiltin(world, zig, name, w);
 
+    const answer: Answer = .{ .arena = arena, .world = world, .zig = zig, .name = name, .w = w };
     var names = std.mem.splitScalar(u8, name, '.');
     const module = names.next().?;
     var at = try moduleOf(world, name, module, w) orelse return false;
@@ -155,9 +166,9 @@ pub fn explain(arena: Allocator, world: *World, zig: Zig, name: []const u8, w: *
     var replaced = false;
     while (names.next()) |part| {
         const index = world.index;
-        const member = try pubMember(world, zig, name, at, written.items, part, w) orelse return false;
+        const member = try answer.pubMember(at, written.items, part) orelse return false;
         try written.print(arena, ".{s}", .{part});
-        if (try explainGone(arena, world, zig, name, written.items, member, w)) return false;
+        if (try answer.gone(written.items, member)) return false;
         if (try world.deprecation(member)) |deprecation| {
             if (deprecation.replacement != null or !replaced) chosen = .{ .member = member, .path = try arena.dupe(u8, written.items) };
             replaced = replaced or deprecation.replacement != null;
@@ -171,7 +182,7 @@ pub fn explain(arena: Allocator, world: *World, zig: Zig, name: []const u8, w: *
         };
     }
     if (chosen) |c| {
-        try explainDeprecated(arena, world, zig, name, c.path, c.member, w);
+        try answer.deprecated(c.path, c.member);
         return false;
     }
     try w.print("{s}: not deprecated in {f}\n", .{ name, zig });
@@ -190,52 +201,67 @@ fn moduleOf(world: *World, name: []const u8, module: []const u8, w: *Writer) Err
     return null;
 }
 
-/// The pub member `part` of `in`, which `path` names. Writes why not and
-/// returns null when there is none.
-fn pubMember(world: *World, zig: Zig, name: []const u8, in: ContainerId, path: []const u8, part: []const u8, w: *Writer) Error!?DeclId {
-    const member = world.index.member(in, part) orelse {
-        try w.print("{s}: {f} has no `{s}` in `{s}`\n", .{ name, zig, part, path });
-        return null;
-    };
-    if (!world.index.decl(member).is_pub) {
-        try w.print("{s}: `{s}` in `{s}` is not pub in {f}\n", .{ name, part, path, zig });
-        return null;
-    }
-    return member;
-}
+/// The context of one answer of `explain`: the name asked about, the Zig
+/// that answers, and where the answer is written.
+const Answer = struct {
+    arena: Allocator,
+    world: *World,
+    zig: Zig,
+    name: []const u8,
+    w: *Writer,
 
-/// Writes that `member`, written out as `path`, on the way to or at the
-/// end of `name`, is gone, if std keeps it only to say so. Returns whether
-/// it is.
-fn explainGone(arena: Allocator, world: *World, zig: Zig, name: []const u8, path: []const u8, member: DeclId, w: *Writer) Error!bool {
-    const marker = try catalog.markerOf(arena, world.index, member) orelse return false;
-    if (marker.class != .tombstone) return false;
-    try w.print("{s}: ", .{name});
-    if (!std.mem.eql(u8, name, path)) try w.print("`{s}` is ", .{path});
-    try w.print("gone in {f}: {s}\n", .{ zig, world.index.tombstone(member).? });
-    return true;
-}
-
-/// What std says of `member`, a deprecated name written out as `path`,
-/// on the way to or at the end of `name`.
-fn explainDeprecated(arena: Allocator, world: *World, zig: Zig, name: []const u8, path: []const u8, member: DeclId, w: *Writer) Error!void {
-    const index = world.index;
-    const deprecation = (try world.deprecation(member)).?;
-    try w.print("{s}: ", .{name});
-    if (!std.mem.eql(u8, name, path)) try w.print("`{s}` is ", .{path});
-    try w.print("deprecated in {f}\n", .{zig});
-    if (deprecation.replacement) |replacement| try w.print("  use: {s}\n", .{replacement.text});
-    if (deprecation.marker.removal) |removal| try w.print("  removal: to be removed {t} {s}\n", .{ removal.when, removal.version });
-    if (index.isGiven(member)) {
-        try w.writeAll("  declared: in the `builtin` module the compiler writes\n");
-    } else try w.print("  declared: {s}{c}{s}:{d}\n", .{ zig.std_dir, std.Io.Dir.path.sep, index.fileOf(member).path, index.line(member) });
-    try w.writeAll("  doc:\n");
-    var lines = std.mem.splitScalar(u8, try index.doc(arena, member), '\n');
-    while (lines.next()) |line| {
-        if (line.len > 0) try w.print("    {s}", .{line});
-        try w.writeByte('\n');
+    /// The pub member `part` of `in`, which `path` names. Writes why not
+    /// and returns null when there is none.
+    fn pubMember(a: Answer, in: ContainerId, path: []const u8, part: []const u8) Error!?DeclId {
+        const member = a.world.index.member(in, part) orelse {
+            try a.w.print("{s}: {f} has no `{s}` in `{s}`\n", .{ a.name, a.zig, part, path });
+            return null;
+        };
+        if (!a.world.index.decl(member).is_pub) {
+            try a.w.print("{s}: `{s}` in `{s}` is not pub in {f}\n", .{ a.name, part, path, a.zig });
+            return null;
+        }
+        return member;
     }
-}
+
+    /// Writes that `member`, written out as `path`, on the way to or at
+    /// the end of the name, is gone, if std keeps it only to say so.
+    /// Returns whether it is.
+    fn gone(a: Answer, path: []const u8, member: DeclId) Error!bool {
+        const marker = try catalog.markerOf(a.arena, a.world.index, member) orelse return false;
+        if (marker.class != .tombstone) return false;
+        try a.lead(path);
+        try a.w.print("gone in {f}: {s}\n", .{ a.zig, a.world.index.tombstone(member).? });
+        return true;
+    }
+
+    /// What std says of `member`, a deprecated name written out as
+    /// `path`, on the way to or at the end of the name.
+    fn deprecated(a: Answer, path: []const u8, member: DeclId) Error!void {
+        const index = a.world.index;
+        const deprecation = (try a.world.deprecation(member)).?;
+        try a.lead(path);
+        try a.w.print("deprecated in {f}\n", .{a.zig});
+        if (deprecation.replacement) |replacement| try a.w.print("  use: {s}\n", .{replacement.text});
+        if (deprecation.marker.removal) |removal| try a.w.print("  removal: to be removed {t} {s}\n", .{ removal.when, removal.version });
+        if (index.isGiven(member)) {
+            try a.w.writeAll("  declared: in the `builtin` module the compiler writes\n");
+        } else try a.w.print("  declared: {s}{c}{s}:{d}\n", .{ a.zig.std_dir, std.Io.Dir.path.sep, index.fileOf(member).path, index.line(member) });
+        try a.w.writeAll("  doc:\n");
+        var lines = std.mem.splitScalar(u8, try index.doc(a.arena, member), '\n');
+        while (lines.next()) |line| {
+            if (line.len > 0) try a.w.print("    {s}", .{line});
+            try a.w.writeByte('\n');
+        }
+    }
+
+    /// The start of a line about `path`: the name asked about, and `path`
+    /// where it is on the way to it.
+    fn lead(a: Answer, path: []const u8) Writer.Error!void {
+        try a.w.print("{s}: ", .{a.name});
+        if (!std.mem.eql(u8, a.name, path)) try a.w.print("`{s}` is ", .{path});
+    }
+};
 
 fn explainBuiltin(world: *World, zig: Zig, name: []const u8, w: *Writer) Error!bool {
     const known = try world.builtins();
