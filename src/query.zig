@@ -243,6 +243,7 @@ const Answer = struct {
         try a.lead(path);
         try a.w.print("deprecated in {f}\n", .{a.zig});
         if (deprecation.replacement) |replacement| try a.w.print("  use: {s}\n", .{replacement.text});
+        if (a.world.hint(path)) |hint| try a.w.print("  hint: {s}\n", .{hint});
         if (deprecation.marker.removal) |removal| try a.w.print("  removal: to be removed {t} {s}\n", .{ removal.when, removal.version });
         if (index.isGiven(member)) {
             try a.w.writeAll("  declared: in the `builtin` module the compiler writes\n");

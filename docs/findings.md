@@ -66,8 +66,12 @@ src/map.zig:13:13: deprecated: std.hash_map.HashMapUnmanaged: default initializa
 
 A deprecation std gives no word on ends with a hint from std's source:
 `std.array_list.Managed`, use `std.ArrayList`, the allocator passed to
-each method. Both come from a list the tests hold to the std it names,
-`src/overlay.zon`.
+each method. So does one whose words are too little to write from:
+`std.unicode.utf8Decode`, which std calls an awkward API, gets what to
+use for each way it is used, and `std.meta.fieldNames`, "use
+@typeInfo", gets the field to read. Both come from a list the tests hold
+to the std it names, `src/overlay.zon`, and `explain` prints the hint
+too.
 
 ## Builtin functions
 
