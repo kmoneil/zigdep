@@ -14,6 +14,8 @@ const Ast = std.zig.Ast;
 const Allocator = std.mem.Allocator;
 const Token = std.zig.Token;
 
+const builtins_zig = @import("builtins.zig");
+const Index = @import("index.zig").Index;
 const Finding = @import("report.zig").Finding;
 const World = @import("world.zig").World;
 
@@ -27,7 +29,10 @@ const Gone = struct {
 
 const notes = "https://ziglang.org/download/";
 
-const builtins = [_]struct { name: []const u8, gone: Gone }{
+/// A builtin function the language dropped.
+const Row = struct { name: []const u8, gone: Gone };
+
+const builtins = [_]Row{
     .{ .name = "@fence", .gone = .{ .release = "0.14.0", .use = "an atomic operation with a stronger ordering", .url = notes ++ "0.14.0/release-notes.html#Removal-of-fence" } },
     .{ .name = "@setAlignStack", .gone = .{ .release = "0.14.0", .use = "the stack alignment of the function's calling convention", .url = notes ++ "0.14.0/release-notes.html#Calling-Convention-Enhancements-and-setAlignStack-Replaced" } },
     .{ .name = "@setCold", .gone = .{ .release = "0.14.0", .use = "@branchHint(.cold)", .url = notes ++ "0.14.0/release-notes.html#New-branchHint-Builtin-Replacing-setCold" } },
@@ -39,6 +44,20 @@ const builtins = [_]struct { name: []const u8, gone: Gone }{
     .{ .name = "@cDefine", .gone = .{ .release = "0.17.0", .use = "a translate-c package, from build.zig", .url = notes ++ "0.17.0/release-notes.html#C-Translation-Moving-to-External-Package" } },
     .{ .name = "@cUndef", .gone = .{ .release = "0.17.0", .use = "a translate-c package, from build.zig", .url = notes ++ "0.17.0/release-notes.html#C-Translation-Moving-to-External-Package" } },
 };
+
+/// Whether the builtin of `row` is gone in the Zig judged: by the release
+/// with `--zig`, else by the std read not listing it. Null when that std
+/// has no list of builtins to say.
+fn goneHere(world: *World, row: Row) Index.Error!?bool {
+    if (world.target != null) {
+        const zig = world.judgedVersion() orelse return false;
+        // The table's own releases, each a version.
+        return zig.order(std.SemanticVersion.parse(row.gone.release) catch unreachable) != .lt;
+    }
+    // Asked only now: most files use none of them.
+    const list = try world.index.sourceText(list_path) orelse return null;
+    return !builtins_zig.lists(list, row.name);
+}
 
 /// Syntax that is gone, as a hint on the parse error it causes.
 pub const Syntax = enum {
@@ -81,7 +100,7 @@ const list_path = "zig/BuiltinFn.zig";
 
 /// Appends a `removed` finding for each use in `tree` of a builtin the
 /// std in use no longer lists. Nothing when the std has no list to read.
-pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayList(Finding)) !void {
+pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayList(Finding)) Index.Error!void {
     for (tree.tokens.items(.tag), 0..) |tag, i| {
         if (tag != .builtin) continue;
         const token: Ast.TokenIndex = @intCast(i);
@@ -89,16 +108,8 @@ pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayL
         const row = for (builtins) |row| {
             if (std.mem.eql(u8, row.name, name)) break row;
         } else continue;
-        if (world.target != null) {
-            // Judged against a release with `--zig`: gone by it or not.
-            const zig = world.judgedVersion() orelse continue;
-            if (zig.order(std.SemanticVersion.parse(row.gone.release) catch unreachable) == .lt) continue;
-        } else {
-            // Asked only now: most files use none of them.
-            const list = try world.index.sourceText(list_path) orelse return;
-            var quoted: [32]u8 = undefined;
-            if (std.mem.find(u8, list, std.mem.print(&quoted, "\"{s}\"", .{name}) catch continue) != null) continue;
-        }
+        // No list of builtins in the std read: none is said gone.
+        if (!(try goneHere(world, row) orelse return)) continue;
         try out.append(arena, .{
             .offset = tree.tokenStart(token),
             .kind = .removed,
