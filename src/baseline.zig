@@ -15,10 +15,12 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Io = std.Io;
 const Writer = std.Io.Writer;
 
 const Finding = @import("report.zig").Finding;
 const walk = @import("walk.zig");
+const write = @import("write.zig");
 
 /// The baseline's file, read and written in the current directory.
 pub const file_name = "deprecated.baseline";
@@ -317,6 +319,158 @@ fn heldItem(finding: Finding) ?[]const u8 {
 
 fn use(item: []const u8, offset: usize) Finding {
     return .{ .offset = offset, .kind = .deprecated, .message = item, .item = item };
+}
+
+/// Reads `deprecated.baseline` for a run in `mode`. A check needs one; an
+/// update starts from nothing where there is none. Null, having said why,
+/// when it cannot be used.
+pub fn open(arena: Allocator, io: Io, mode: Run.Mode) !?Run {
+    var with: Run = .{ .arena = arena, .mode = mode };
+    // Where it is read: a file named whole under here is held by its path
+    // from here.
+    with.here = std.process.currentPathAlloc(io, arena) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => null,
+    };
+    const text = Io.Dir.cwd().readFileAlloc(io, file_name, arena, .limited(1 << 26)) catch |err| switch (err) {
+        error.OutOfMemory, error.Canceled => |e| return e,
+        error.FileNotFound => {
+            if (mode == .update) return with;
+            std.debug.print("zigdep: no {s} here to check against: zigdep --update-baseline <paths> writes it\n", .{file_name});
+            return null;
+        },
+        else => {
+            std.debug.print("zigdep: {s}: {t}\n", .{ file_name, err });
+            return null;
+        },
+    };
+    var bad_line: usize = 0;
+    with.held = Baseline.parse(arena, text, &bad_line) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        error.BadBaseline => {
+            // What it held cannot be read, so an update takes in all
+            // there is, as it does where there is none.
+            if (mode == .update) {
+                std.debug.print("zigdep: {s}:{d}: not a line of a baseline, so it is written anew from what is found\n", .{ file_name, bad_line });
+                return with;
+            }
+            std.debug.print("zigdep: {s}:{d}: not a line of a baseline, which is a file, a name and a count with tabs between: zigdep --update-baseline writes it anew\n", .{ file_name, bad_line });
+            return null;
+        },
+    };
+    with.existed = true;
+    return with;
+}
+
+/// Marks the files `with` holds that this run did not check and that are
+/// not there any more: their uses went with them. An update leaves them
+/// out, so that a new file by the name does not take their count over,
+/// and a check says they are gone.
+fn markGoneHeld(io: Io, with: *Run) !void {
+    for (with.held.files.keys()) |path| {
+        if (with.seen.files.contains(path)) continue;
+        Io.Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
+            error.Canceled => |e| return e,
+            error.FileNotFound => try with.markGone(path),
+            // There, as far as can be told: kept.
+            else => {},
+        };
+    }
+}
+
+/// How many of the names with fewer uses than held are said one by one.
+const fell_shown = 20;
+
+/// How a run's dealings with the baseline ended.
+pub const Closed = enum {
+    done,
+    /// An update that would have held more uses than it did, not
+    /// written: there are uses to fix, as there are after a finding.
+    refused,
+    /// An update that could not be written.
+    unwritten,
+};
+
+/// Ends a run's dealings with the baseline: after a check, says on
+/// stderr where there are more uses than it holds, and where fewer
+/// (unless the run was `narrowed` and did not see all a file has); after
+/// an update, writes it unless it would rise without `raise`. Says why
+/// when it does not write it.
+pub fn close(io: Io, with: *Run, narrowed: bool, raise: bool) !Closed {
+    try markGoneHeld(io, with);
+    if (with.mode == .update) {
+        if (try refusedRise(with, raise)) return .refused;
+        return if (try writeHeld(io, with)) .done else .unwritten;
+    }
+    for (with.over.items) |change| {
+        std.debug.print("zigdep: {s}: {d} use{s} of {s}, and {s} holds {d}\n", .{
+            change.path, change.now, if (change.now == 1) "" else "s", change.item, file_name, change.held,
+        });
+    }
+    // Narrowed, the run did not see all a file has.
+    if (narrowed) return .done;
+    const fell = try with.fell();
+    if (fell.len == 0) return .done;
+    var gone: u64 = 0;
+    for (fell, 0..) |change, i| {
+        gone += change.held - change.now;
+        if (i < fell_shown) std.debug.print("zigdep: {s}: {d} use{s} of {s} now, and {s} holds {d}\n", .{
+            change.path, change.now, if (change.now == 1) "" else "s", change.item, file_name, change.held,
+        });
+    }
+    if (fell.len > fell_shown) std.debug.print("zigdep: and {d} more like these\n", .{fell.len - fell_shown});
+    std.debug.print("zigdep: {s} holds {d} use{s} that {s} gone: zigdep --update-baseline takes it down to what is left\n", .{
+        file_name, gone, if (gone == 1) "" else "s", if (gone == 1) "is" else "are",
+    });
+    return .done;
+}
+
+/// Whether an update is refused, having said why: a baseline that is
+/// there is only taken down, so one that would hold more uses of a name
+/// in a file than it does is not written, unless `--raise` lets them in.
+fn refusedRise(with: *const Run, raise: bool) !bool {
+    if (!with.existed or raise) return false;
+    const rose = try with.rose();
+    if (rose.len == 0) return false;
+    var more: u64 = 0;
+    for (rose, 0..) |change, i| {
+        more += change.now - change.held;
+        if (i < fell_shown) std.debug.print("zigdep: {s}: {d} use{s} of {s}, and {s} holds {d}\n", .{
+            change.path, change.now, if (change.now == 1) "" else "s", change.item, file_name, change.held,
+        });
+    }
+    if (rose.len > fell_shown) std.debug.print("zigdep: and {d} more like these\n", .{rose.len - fell_shown});
+    std.debug.print("zigdep: {s} is not written: it would hold {d} more use{s} than it does. Fix what was added, or let it in with --update-baseline --raise\n", .{
+        file_name, more, if (more == 1) "" else "s",
+    });
+    return true;
+}
+
+/// Writes the baseline an update gives, and says what it holds. Returns
+/// false, having said why, if it could not be written.
+fn writeHeld(io: Io, with: *Run) !bool {
+    const arena = with.arena;
+    const next = try with.updated();
+    if (next.unwritable()) |bad| {
+        std.debug.print("zigdep: {s} is not written: it cannot hold '{s}', which {s}: leave it out with --exclude, or rename it\n", .{ file_name, bad.name, bad.why });
+        return false;
+    }
+    var text: Io.Writer.Allocating = .init(arena);
+    try next.write(arena, &text.writer);
+    // Whole or not at all: a baseline cut short by a full disk would read,
+    // and fail the next check on every use it lost.
+    write.replaceFile(io, file_name, text.written()) catch |err| switch (err) {
+        error.Canceled => |e| return e,
+        else => {
+            std.debug.print("zigdep: {s}: {t}\n", .{ file_name, err });
+            return false;
+        },
+    };
+    const totals = next.totals();
+    std.debug.print("zigdep: wrote {s}: {d} use{s} of deprecated names in {d} file{s}\n", .{
+        file_name, totals.uses, if (totals.uses == 1) "" else "s", totals.files, if (totals.files == 1) "" else "s",
+    });
+    return true;
 }
 
 test "parse and write: the same bytes back, in order whatever order they were in" {
