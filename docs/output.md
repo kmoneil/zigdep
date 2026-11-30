@@ -19,6 +19,11 @@ so the line names it. A standard library named by `--zig-lib-dir` or
 zigdep's history has it, reading the std of Zig 0.17.1 (/usr/lib/zig/std)`,
 and a run without `--summary` says the same on a line of its own.
 
+A file of that standard library that did not parse, as an older release's
+may not with the parser of a newer Zig, is one whose names zigdep cannot
+check, and the line ends by saying how many there were: `; 2 files of the
+std read did not parse, so the names in them are not checked`.
+
 ## Text
 
 The default. A line a report, and a second when there is a hint:
@@ -48,7 +53,9 @@ which annotates the line in a pull request's diff:
 is nothing to report. Every object has every field; one that does not apply
 is `null`.
 
-- `path`: the file, as zigdep was given it or found it.
+- `path`: the file, as zigdep was given it or found it. A path that is
+  not UTF-8, as a file name on Linux can be, is still a string, each byte
+  of it that is not part of a UTF-8 sequence written as U+FFFD.
 - `line`, `column`: from 1; a column is a byte.
 - `rule`: `deprecated`, `removed`, `allow` or `error`.
 - `item`: the name used, written out from its module: `std.mem.indexOf`,

@@ -222,7 +222,55 @@ const Entry = struct {
     hint: ?[]const u8 = null,
     /// The Zig release the code was judged against, when known.
     zig: ?[]const u8 = null,
+
+    /// Writes the entry as `std.json` would, but a string that is not
+    /// UTF-8 as a string still: std.json writes such a slice as an array
+    /// of its bytes, and a path on Linux can be any bytes but `/` and NUL.
+    pub fn jsonStringify(e: Entry, jw: *std.json.Stringify) !void {
+        try jw.beginObject();
+        inline for (@typeInfo(Entry).@"struct".field_names) |name| {
+            try jw.objectField(name);
+            const value = @field(e, name);
+            switch (@TypeOf(value)) {
+                []const u8 => try writeText(jw, value),
+                ?[]const u8 => if (value) |text| try writeText(jw, text) else try jw.write(null),
+                else => try jw.write(value),
+            }
+        }
+        try jw.endObject();
+    }
 };
+
+/// `text` as a JSON string, each byte of it that is not part of a UTF-8
+/// sequence written as U+FFFD.
+fn writeText(jw: *std.json.Stringify, text: []const u8) !void {
+    if (std.unicode.utf8ValidateSlice(text)) return jw.write(text);
+    try jw.beginWriteRaw();
+    const w = jw.writer;
+    try w.writeByte('"');
+    var rest = text;
+    while (rest.len > 0) {
+        const valid = utf8Prefix(rest);
+        try std.json.Stringify.encodeJsonStringChars(rest[0..valid], jw.options, w);
+        if (valid == rest.len) break;
+        try w.writeAll(&std.unicode.replacement_character_utf8);
+        rest = rest[valid + 1 ..];
+    }
+    try w.writeByte('"');
+    jw.endWriteRaw();
+}
+
+/// How many bytes `bytes` starts with that are whole UTF-8 sequences.
+fn utf8Prefix(bytes: []const u8) usize {
+    var at: usize = 0;
+    while (at < bytes.len) {
+        const len = std.unicode.utf8ByteSequenceLength(bytes[at]) catch return at;
+        if (at + len > bytes.len) return at;
+        if (!std.unicode.utf8ValidateSlice(bytes[at..][0..len])) return at;
+        at += len;
+    }
+    return at;
+}
 
 /// Writes every report of a run in one format, and counts them. Call
 /// `begin` before the first and `end` after the last: JSON needs its
@@ -435,6 +483,15 @@ test "Out: one JSON array, an object per report" {
     try out.begin();
     try out.end();
     try std.testing.expectEqualStrings("[]\n", buffer.written());
+
+    // A path that is not UTF-8 is a string still: each stray byte U+FFFD,
+    // and what is UTF-8 around it kept.
+    try expectFormat(.json, "a\xffb\xc3\xa9\xe2.zig", "fn f( {}\n",
+        \\[
+        \\{"path":"a�bé�.zig","line":1,"column":7,"rule":"error","item":null,"replacement":null,"removal":null,"since":null,"confidence":null,"fixable":false,"message":"expected type expression, found '{'","hint":null,"zig":null}
+        \\]
+        \\
+    );
 }
 
 test "Tally: nothing, one, and several kinds in the rules' order" {
