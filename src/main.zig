@@ -8,108 +8,19 @@ const build_options = @import("build_options");
 const test_options = @import("test_options");
 const baseline = @import("baseline.zig");
 const check = @import("check.zig");
+const cli = @import("cli.zig");
 const diff = @import("diff.zig");
 const fix = @import("fix.zig");
 const history = @import("history.zig");
+const judge = @import("judge.zig");
 const Index = @import("index.zig").Index;
 const query = @import("query.zig");
 const report = @import("report.zig");
 const skill = @import("skill.zig");
 const walk = @import("walk.zig");
 const World = @import("world.zig").World;
+const write = @import("write.zig");
 const zig_env = @import("zig_env.zig");
-
-const usage =
-    \\Usage: zigdep [--exclude <path>]... [--format <format>] [--summary]
-    \\              [--only <name>] [--removed-by <version>] [--diff <ref>]
-    \\              [--fix [--dry-run]] [--check | --update-baseline [--raise]]
-    \\              [--zig-exe <path> | --zig-lib-dir <dir>] [--zig <version>]
-    \\              <path>...
-    \\       zigdep list [--format text|md|json] [<name>]
-    \\       zigdep explain <name>...
-    \\       zigdep skill [<topic>... | --all | --install <dir>]
-    \\       zigdep --version | --help
-    \\
-    \\Checks each file named, and every .zig file under each directory named,
-    \\for uses of names the Zig in use has deprecated or removed.
-    \\Under a directory, hidden files and directories, symlinks, zig-out and
-    \\zig-pkg are skipped.
-    \\
-    \\zigdep list prints every name the Zig in use deprecates and what to
-    \\write in its place, a line each, or only <name> and what is under it:
-    \\zigdep list std.Build. zigdep explain says what that Zig says of each
-    \\name given, std.mem.indexOf or @intFromEnum, and exits 1 if one of them
-    \\is deprecated or is not there. Both take --zig-exe and --zig-lib-dir.
-    \\A file or directory named list, explain or skill is checked as ./list.
-    \\
-    \\zigdep skill prints what an AI agent needs to work with zigdep: when to
-    \\ask it, how to read and fix a finding, and what it does not see. zigdep
-    \\skill <topic> prints a part of it, --all the whole, and --install <dir>
-    \\writes <dir>/zigdep/SKILL.md, which has the agent run zigdep skill, so
-    \\it is never older than the zigdep installed.
-    \\
-    \\What is deprecated is read from the standard library of the Zig in use:
-    \\the one the zig on the PATH says it has (zig env), unless ZIG_LIB_DIR or
-    \\an option names another. With no zig at all, a check is judged by the
-    \\history zigdep embeds alone, against --zig's release or the one
-    \\build.zig.zon's minimum_zig_version names, and sees fewer names.
-    \\
-    \\  --exclude <path>      Skip this file or directory, named as zigdep
-    \\                        prints paths: relative to the current directory.
-    \\                        May be given more than once.
-    \\  --format <format>     How to write reports: text (the default), github
-    \\                        (GitHub Actions annotations) or json.
-    \\  --summary             Then say on stderr how many files were checked,
-    \\                        against which Zig, and what was reported.
-    \\  --only <name>         Report only uses of this name and of what is
-    \\                        under it: std.mem, or std.fs.path.
-    \\  --removed-by <version>
-    \\                        Report only uses of what the standard library
-    \\                        says is gone by this Zig: 0.18.0.
-    \\  --diff <ref>          Report only what is on a line changed since this
-    \\                        commit, as git diff <ref> shows it: HEAD for
-    \\                        what is not committed yet, origin/main... for a
-    \\                        branch, from where it left origin/main. A file
-    \\                        git does not track, and does not ignore, has
-    \\                        every line changed. An allow comment is reported
-    \\                        when its line or the one it excuses changed, and
-    \\                        a parse error in a changed file always.
-    \\  --fix                 Rewrite each use of a name that is the same
-    \\                        declaration under a new name (std.mem.indexOf
-    \\                        to std.mem.find), then report what is left. On
-    \\                        stderr: how many it rewrote, and how many it
-    \\                        left for a person and why.
-    \\  --dry-run             With --fix: print the diff of what it would
-    \\                        write, and write and report nothing.
-    \\  --update-baseline     Write deprecated.baseline: for each file checked,
-    \\                        each deprecated name it uses and how many
-    \\                        times. For a tree that cannot be clean yet.
-    \\                        Over one that is there it only takes counts
-    \\                        down: it is not written if it would hold more.
-    \\  --raise               With --update-baseline: let it hold more than it
-    \\                        did, as when a new Zig deprecates more names.
-    \\  --check               Pass over what deprecated.baseline holds: report
-    \\                        a name's uses in a file only when there are
-    \\                        more than it holds, and say where there are
-    \\                        fewer.
-    \\  --zig-exe <path>      Ask this zig where its standard library is, in
-    \\                        place of the one on the PATH.
-    \\  --zig-lib-dir <dir>   Read the standard library in <dir>/std, and ask
-    \\                        no zig.
-    \\  --zig <version>       Judge the code against this Zig release, as the
-    \\                        history zigdep embeds has it, before that Zig
-    \\                        is installed: what it deprecates, and what it no
-    \\                        longer has. The standard library read still
-    \\                        says what the code's names are.
-    \\
-    \\`// zigdep: allow deprecated <reason>` on the line above a use keeps it
-    \\from being reported. One that suppresses nothing is reported itself.
-    \\
-    \\Exit status: 0 if nothing was reported, 1 if a finding or parse error
-    \\was, 2 on a usage error, a path that could not be read or holds no .zig
-    \\file to check, or with --diff when git cannot say what changed.
-    \\
-;
 
 /// `Ast` offsets are 32-bit.
 const max_source_bytes = std.math.maxInt(u32);
@@ -128,8 +39,8 @@ pub fn main(init: std.process.Init) !u8 {
     const all = try init.minimal.args.toSlice(arena);
     // Run with no argv at all, there is no name to step past.
     const args = all[@min(1, all.len)..];
-    const command = try parseArgs(arena, args);
-    const from: From = switch (command) {
+    const command = try cli.parseArgs(arena, args);
+    const from: cli.From = switch (command) {
         .run => |run| .{ .zig_exe = run.zig_exe, .zig_lib_dir = run.zig_lib_dir },
         .ask => |ask| .{ .zig_exe = ask.zig_exe, .zig_lib_dir = ask.zig_lib_dir },
         .skill => |what| return printSkill(arena, io, out, what),
@@ -143,13 +54,13 @@ pub fn main(init: std.process.Init) !u8 {
     };
     var unreadable = listed.unreadable;
 
-    const found = try stdDir(gpa, arena, io, .{
+    const found = try judge.stdDir(gpa, arena, io, .{
         .lib_dir = from.zig_lib_dir,
         .environment_lib_dir = init.environ_map.get("ZIG_LIB_DIR"),
         .zig_exe = from.zig_exe,
     }, command == .run) orelse return 2;
     const std_path = found.std_dir;
-    const source = try stdSource(io, found) orelse return 2;
+    const source = try judge.stdSource(io, found) orelse return 2;
     defer if (source == .dir) source.dir.dir.close(io);
     var index: Index = .init(gpa, source);
     defer index.deinit();
@@ -174,7 +85,7 @@ pub fn main(init: std.process.Init) !u8 {
         },
         else => unreachable,
     };
-    if (!try judge(arena, io, &world, run, found)) return 2;
+    if (!try judge.against(arena, io, &world, run, found)) return 2;
     if (try checkFiles(gpa, io, listed.targets, &world, run, found, out)) unreadable = true;
     return if (unreadable) 2 else @intFromBool(world.reported > 0);
 }
@@ -196,7 +107,7 @@ const Listed = struct {
 /// Lists what the paths of `run` name, as `collect` does: with `--diff`,
 /// only the files the change touched, each with its lines. Null, having
 /// said why, when git cannot say what changed.
-fn listTargets(arena: std.mem.Allocator, io: Io, run: Run) !?Listed {
+fn listTargets(arena: std.mem.Allocator, io: Io, run: cli.Run) !?Listed {
     var files: std.ArrayList([]const u8) = .empty;
     const unreadable = try collect(arena, io, Io.Dir.cwd(), run, &files);
     const targets = try arena.alloc(Target, files.items.len);
@@ -219,10 +130,10 @@ fn listTargets(arena: std.mem.Allocator, io: Io, run: Run) !?Listed {
 
 /// Checks `targets` as `run` asks and writes what is found to `out`. Says
 /// of each file that cannot be read, and returns whether there was one.
-fn checkFiles(gpa: std.mem.Allocator, io: Io, targets: []const Target, world: *World, run: Run, found: zig_env.Found, out: *Io.Writer) !bool {
+fn checkFiles(gpa: std.mem.Allocator, io: Io, targets: []const Target, world: *World, run: cli.Run, found: zig_env.Found, out: *Io.Writer) !bool {
     var unreadable = false;
     var reports: report.Out = .init(out, run.format);
-    reports.zig = judgedName(world, found);
+    reports.zig = judge.judgedName(world, found);
     // A dry run prints what would change, and no reports.
     const reporting = !run.dry_run;
     if (reporting) try reports.begin();
@@ -233,41 +144,97 @@ fn checkFiles(gpa: std.mem.Allocator, io: Io, targets: []const Target, world: *W
     var held: ?baseline.Run = null;
     var only = run.only;
     if (run.check or run.update_baseline) {
-        held = try openBaseline(run_arena.allocator(), io, if (run.check) .check else .update) orelse return true;
+        held = try baseline.open(run_arena.allocator(), io, if (run.check) .check else .update) orelse return true;
         only.baseline = &held.?;
     }
+    const checking: Checking = .{ .gpa = gpa, .io = io, .world = world, .run = run, .out = out, .reports = if (reporting) &reports else null, .mended = &mended };
     for (targets) |target| {
-        if (try checkFile(gpa, io, target, world, run, only, if (reporting) &reports else null, out, &mended)) {
+        if (try checking.file(target, only)) {
             checked += 1;
         } else unreadable = true;
     }
     if (reporting) try reports.end();
     try out.flush();
     if (run.fix) mended.say(run.dry_run);
-    const closed = if (held) |*with| try closeBaseline(io, with, run, world) else true;
+    const closed = if (held) |*with| try closeHeld(io, with, run, world) else true;
     if (run.summary) summarize(checked, run.diff, world, found, reports.tally);
     return unreadable or mended.failed or !closed;
 }
 
-/// Checks the file `target` names, after making `--fix`'s rewrites in it
-/// when the run has them, and writes what is found to `reports` when
-/// there is one. Returns false, having said why, if the file cannot be
-/// read.
-fn checkFile(gpa: std.mem.Allocator, io: Io, target: Target, world: *World, run: Run, only_run: check.Only, reports: ?*report.Out, out: *Io.Writer, mended: *Mended) !bool {
-    const read = try readSource(gpa, io, Io.Dir.cwd(), target.path) orelse return false;
-    defer gpa.free(read);
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var only = only_run;
-    if (target.changed) |some| only.changed = try diff.spans(arena, read, some);
-    world.checked_path = target.path;
-    defer world.checked_path = null;
-    // What is checked: the file, or with --fix what it becomes.
-    const source = if (run.fix) try mend(gpa, arena, io, target.path, read, world, run, &only, out, mended) else read;
-    if (reports) |to| world.reported += try check.checkSource(gpa, target.path, source, world, only, to);
-    return true;
-}
+/// What checking each file of a run takes: the same for all of them.
+const Checking = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    world: *World,
+    run: cli.Run,
+    /// Where a dry run's diff goes.
+    out: *Io.Writer,
+    /// Where reports go; none for a dry run.
+    reports: ?*report.Out,
+    mended: *Mended,
+
+    /// Checks the file `target` names, after making `--fix`'s rewrites in
+    /// it when the run has them, and writes what is found to the reports
+    /// when there are. Returns false, having said why, if the file cannot
+    /// be read.
+    fn file(c: Checking, target: Target, only_run: check.Only) !bool {
+        const read = try readSource(c.gpa, c.io, Io.Dir.cwd(), target.path) orelse return false;
+        defer c.gpa.free(read);
+        var arena_state: std.heap.ArenaAllocator = .init(c.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var only = only_run;
+        if (target.changed) |some| only.changed = try diff.spans(arena, read, some);
+        c.world.checked_path = target.path;
+        defer c.world.checked_path = null;
+        // What is checked: the file, or with --fix what it becomes.
+        const source = if (c.run.fix) try c.mend(arena, target.path, read, &only) else read;
+        if (c.reports) |to| c.world.reported += try check.checkSource(c.gpa, target.path, source, c.world, only, to);
+        return true;
+    }
+
+    /// Makes the rewrites `--fix` makes in the file at `path`, whose text is
+    /// `source`, among what `only` takes: writes the file, or for a dry run
+    /// its diff to `out`. Returns the text the file has after, `source`
+    /// itself when nothing was written, and moves `only.changed` to go with
+    /// it.
+    fn mend(c: Checking, arena: std.mem.Allocator, path: []const u8, source: [:0]const u8, only: *check.Only) ![:0]const u8 {
+        const mended = c.mended;
+        const fixed = check.fixSource(c.gpa, arena, source, c.world, only.*) catch |err| switch (err) {
+            error.FixDidNotHold => {
+                std.debug.print("zigdep: {s}: a rewrite did not hold when its result was checked, so the file is left as it was\n", .{path});
+                mended.failed = true;
+                return source;
+            },
+            else => |e| return e,
+        };
+        for (std.enums.values(report.Finding.Left)) |left| mended.left.getPtr(left).* += fixed.left.get(left);
+        const rewritten = fixed.source orelse return source;
+        // Written over, a link would become a file holding the rewrite, and
+        // what it points to would be left as it was. A dry run says the same,
+        // so that it shows what a run would do.
+        if (try write.isSymlink(c.io, path)) {
+            std.debug.print("zigdep: {s}: a symlink, so not rewritten: --fix rewrites regular files only, so name the file it points to\n", .{path});
+            mended.failed = true;
+            return source;
+        }
+        if (c.run.dry_run) {
+            try fix.writeDiff(arena, c.out, path, source, rewritten);
+        } else write.replaceFile(c.io, path, rewritten) catch |err| switch (err) {
+            error.Canceled => |e| return e,
+            else => {
+                std.debug.print("zigdep: {s}: {t}: not rewritten\n", .{ path, err });
+                mended.failed = true;
+                return source;
+            },
+        };
+        mended.rewritten += fixed.rewritten;
+        mended.files += 1;
+        if (c.run.dry_run) return source;
+        only.changed = fixed.changed;
+        return rewritten;
+    }
+};
 
 /// The text of the file at `path`. Null, having said why, if it cannot be
 /// read.
@@ -281,149 +248,20 @@ fn readSource(gpa: std.mem.Allocator, io: Io, cwd: Io.Dir, path: []const u8) !?[
     };
 }
 
-/// Reads `deprecated.baseline` for a run in `mode`. A check needs one; an
-/// update starts from nothing where there is none. Null, having said why,
-/// when it cannot be used.
-fn openBaseline(arena: std.mem.Allocator, io: Io, mode: baseline.Run.Mode) !?baseline.Run {
-    var with: baseline.Run = .{ .arena = arena, .mode = mode };
-    // Where it is read: a file named whole under here is held by its path
-    // from here.
-    with.here = std.process.currentPathAlloc(io, arena) catch |err| switch (err) {
-        error.OutOfMemory => |e| return e,
-        else => null,
-    };
-    const text = Io.Dir.cwd().readFileAlloc(io, baseline.file_name, arena, .limited(1 << 26)) catch |err| switch (err) {
-        error.OutOfMemory, error.Canceled => |e| return e,
-        error.FileNotFound => {
-            if (mode == .update) return with;
-            std.debug.print("zigdep: no {s} here to check against: zigdep --update-baseline <paths> writes it\n", .{baseline.file_name});
-            return null;
-        },
-        else => {
-            std.debug.print("zigdep: {s}: {t}\n", .{ baseline.file_name, err });
-            return null;
-        },
-    };
-    var bad_line: usize = 0;
-    with.held = baseline.Baseline.parse(arena, text, &bad_line) catch |err| switch (err) {
-        error.OutOfMemory => |e| return e,
-        error.BadBaseline => {
-            // What it held cannot be read, so an update takes in all
-            // there is, as it does where there is none.
-            if (mode == .update) {
-                std.debug.print("zigdep: {s}:{d}: not a line of a baseline, so it is written anew from what is found\n", .{ baseline.file_name, bad_line });
-                return with;
-            }
-            std.debug.print("zigdep: {s}:{d}: not a line of a baseline, which is a file, a name and a count with tabs between: zigdep --update-baseline writes it anew\n", .{ baseline.file_name, bad_line });
-            return null;
-        },
-    };
-    with.existed = true;
-    return with;
-}
-
-/// Marks the files `with` holds that this run did not check and that are
-/// not there any more: their uses went with them. An update leaves them
-/// out, so that a new file by the name does not take their count over,
-/// and a check says they are gone.
-fn markGone(io: Io, with: *baseline.Run) !void {
-    for (with.held.files.keys()) |path| {
-        if (with.seen.files.contains(path)) continue;
-        Io.Dir.cwd().access(io, path, .{}) catch |err| switch (err) {
-            error.Canceled => |e| return e,
-            error.FileNotFound => try with.markGone(path),
-            // There, as far as can be told: kept.
-            else => {},
-        };
-    }
-}
-
-/// How many of the names with fewer uses than held are said one by one.
-const fell_shown = 20;
-
-/// Ends a run's dealings with the baseline: after a check, says on
-/// stderr where there are more uses than it holds, and where fewer;
-/// after an update, writes it. Returns false, having said why, if it
-/// could not be written.
-fn closeBaseline(io: Io, with: *baseline.Run, run: Run, world: *World) !bool {
-    try markGone(io, with);
-    if (with.mode == .update) {
-        if (try refusedRise(with, run)) {
-            // As a finding is: there are uses to fix.
+/// Ends the run's dealings with the baseline `with` (baseline.close),
+/// and returns false when it could not be written. A refused update
+/// counts as a finding: there are uses to fix.
+fn closeHeld(io: Io, with: *baseline.Run, run: cli.Run, world: *World) !bool {
+    // Narrowed, the run did not see all a file has.
+    const narrowed = run.only.prefix != null or run.only.removed_by != null;
+    switch (try baseline.close(io, with, narrowed, run.raise)) {
+        .done => return true,
+        .refused => {
             world.reported += 1;
             return true;
-        }
-        return writeBaseline(io, with);
-    }
-    for (with.over.items) |change| {
-        std.debug.print("zigdep: {s}: {d} use{s} of {s}, and {s} holds {d}\n", .{
-            change.path, change.now, if (change.now == 1) "" else "s", change.item, baseline.file_name, change.held,
-        });
-    }
-    // Narrowed, the run did not see all a file has.
-    if (run.only.prefix != null or run.only.removed_by != null) return true;
-    const fell = try with.fell();
-    if (fell.len == 0) return true;
-    var gone: u64 = 0;
-    for (fell, 0..) |change, i| {
-        gone += change.held - change.now;
-        if (i < fell_shown) std.debug.print("zigdep: {s}: {d} use{s} of {s} now, and {s} holds {d}\n", .{
-            change.path, change.now, if (change.now == 1) "" else "s", change.item, baseline.file_name, change.held,
-        });
-    }
-    if (fell.len > fell_shown) std.debug.print("zigdep: and {d} more like these\n", .{fell.len - fell_shown});
-    std.debug.print("zigdep: {s} holds {d} use{s} that {s} gone: zigdep --update-baseline takes it down to what is left\n", .{
-        baseline.file_name, gone, if (gone == 1) "" else "s", if (gone == 1) "is" else "are",
-    });
-    return true;
-}
-
-/// Whether an update is refused, having said why: a baseline that is
-/// there is only taken down, so one that would hold more uses of a name
-/// in a file than it does is not written, unless `--raise` lets them in.
-fn refusedRise(with: *const baseline.Run, run: Run) !bool {
-    if (!with.existed or run.raise) return false;
-    const rose = try with.rose();
-    if (rose.len == 0) return false;
-    var more: u64 = 0;
-    for (rose, 0..) |change, i| {
-        more += change.now - change.held;
-        if (i < fell_shown) std.debug.print("zigdep: {s}: {d} use{s} of {s}, and {s} holds {d}\n", .{
-            change.path, change.now, if (change.now == 1) "" else "s", change.item, baseline.file_name, change.held,
-        });
-    }
-    if (rose.len > fell_shown) std.debug.print("zigdep: and {d} more like these\n", .{rose.len - fell_shown});
-    std.debug.print("zigdep: {s} is not written: it would hold {d} more use{s} than it does. Fix what was added, or let it in with --update-baseline --raise\n", .{
-        baseline.file_name, more, if (more == 1) "" else "s",
-    });
-    return true;
-}
-
-/// Writes the baseline an update gives, and says what it holds. Returns
-/// false, having said why, if it could not be written.
-fn writeBaseline(io: Io, with: *baseline.Run) !bool {
-    const arena = with.arena;
-    const next = try with.updated();
-    if (next.unwritable()) |bad| {
-        std.debug.print("zigdep: {s} is not written: it cannot hold '{s}', which {s}: leave it out with --exclude, or rename it\n", .{ baseline.file_name, bad.name, bad.why });
-        return false;
-    }
-    var text: Io.Writer.Allocating = .init(arena);
-    try next.write(arena, &text.writer);
-    // Whole or not at all: a baseline cut short by a full disk would read,
-    // and fail the next check on every use it lost.
-    replaceFile(io, baseline.file_name, text.written()) catch |err| switch (err) {
-        error.Canceled => |e| return e,
-        else => {
-            std.debug.print("zigdep: {s}: {t}\n", .{ baseline.file_name, err });
-            return false;
         },
-    };
-    const totals = next.totals();
-    std.debug.print("zigdep: wrote {s}: {d} use{s} of deprecated names in {d} file{s}\n", .{
-        baseline.file_name, totals.uses, if (totals.uses == 1) "" else "s", totals.files, if (totals.files == 1) "" else "s",
-    });
-    return true;
+        .unwritten => return false,
+    }
 }
 
 /// What `--fix` did over a run.
@@ -461,80 +299,10 @@ const Mended = struct {
     }
 };
 
-/// Makes the rewrites `--fix` makes in the file at `path`, whose text is
-/// `source`, among what `only` takes: writes the file, or for a dry run
-/// its diff to `out`. Returns the text the file has after, `source`
-/// itself when nothing was written, and moves `only.changed` to go with
-/// it.
-fn mend(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, path: []const u8, source: [:0]const u8, world: *World, run: Run, only: *check.Only, out: *Io.Writer, mended: *Mended) ![:0]const u8 {
-    const fixed = check.fixSource(gpa, arena, source, world, only.*) catch |err| switch (err) {
-        error.FixDidNotHold => {
-            std.debug.print("zigdep: {s}: a rewrite did not hold when its result was checked, so the file is left as it was\n", .{path});
-            mended.failed = true;
-            return source;
-        },
-        else => |e| return e,
-    };
-    for (std.enums.values(report.Finding.Left)) |left| mended.left.getPtr(left).* += fixed.left.get(left);
-    const rewritten = fixed.source orelse return source;
-    // Written over, a link would become a file holding the rewrite, and
-    // what it points to would be left as it was. A dry run says the same,
-    // so that it shows what a run would do.
-    if (try isSymlink(io, path)) {
-        std.debug.print("zigdep: {s}: a symlink, so not rewritten: --fix rewrites regular files only, so name the file it points to\n", .{path});
-        mended.failed = true;
-        return source;
-    }
-    if (run.dry_run) {
-        try fix.writeDiff(arena, out, path, source, rewritten);
-    } else replaceFile(io, path, rewritten) catch |err| switch (err) {
-        error.Canceled => |e| return e,
-        else => {
-            std.debug.print("zigdep: {s}: {t}: not rewritten\n", .{ path, err });
-            mended.failed = true;
-            return source;
-        },
-    };
-    mended.rewritten += fixed.rewritten;
-    mended.files += 1;
-    if (run.dry_run) return source;
-    only.changed = fixed.changed;
-    return rewritten;
-}
-
-/// Whether `path` is a symlink itself, rather than what it points to.
-fn isSymlink(io: Io, path: []const u8) Io.Cancelable!bool {
-    const stat = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
-        error.Canceled => |e| return e,
-        // The write that follows says what is wrong with the path.
-        else => return false,
-    };
-    return stat.kind == .sym_link;
-}
-
-/// Writes `text` as the file at `path`, whole or not at all: to a file
-/// beside it, which then takes its name, and the permissions of the file
-/// it replaces when there is one.
-fn replaceFile(io: Io, path: []const u8, text: []const u8) !void {
-    const cwd = Io.Dir.cwd();
-    var options: Io.Dir.CreateFileAtomicOptions = .{ .replace = true };
-    if (cwd.statFile(io, path, .{})) |stat| options.permissions = stat.permissions else |err| switch (err) {
-        error.FileNotFound => {},
-        else => |e| return e,
-    }
-    var atomic = try cwd.createFileAtomic(io, path, options);
-    defer atomic.deinit(io);
-    var buffer: [4096]u8 = undefined;
-    var writer = atomic.file.writer(io, &buffer);
-    writer.interface.writeAll(text) catch return writer.err.?;
-    writer.interface.flush() catch return writer.err.?;
-    try atomic.replace(io);
-}
-
 /// Lists what the paths of `run` name into `files`, sorted, each file
 /// once. Says of each path that cannot be read, or names nothing to
 /// check, and returns whether there was one.
-fn collect(arena: std.mem.Allocator, io: Io, cwd: Io.Dir, run: Run, files: *std.ArrayList([]const u8)) std.mem.Allocator.Error!bool {
+fn collect(arena: std.mem.Allocator, io: Io, cwd: Io.Dir, run: cli.Run, files: *std.ArrayList([]const u8)) std.mem.Allocator.Error!bool {
     var unreadable = false;
     // The current directory's own path, asked once a path leaves it.
     var here: ?[]const u8 = null;
@@ -575,7 +343,7 @@ fn nameFor(arena: std.mem.Allocator, io: Io, here: *?[]const u8, given: []const 
 
 /// Answers `zigdep explain` and `zigdep list`. Returns whether every name
 /// explained is one to write.
-fn answerAsk(arena: std.mem.Allocator, world: *World, zig: query.Zig, ask: Ask, out: *Io.Writer) !bool {
+fn answerAsk(arena: std.mem.Allocator, world: *World, zig: query.Zig, ask: cli.Ask, out: *Io.Writer) !bool {
     // Read the first time a name is one it could hold.
     var table: ?history.Table = null;
     switch (ask.what) {
@@ -624,7 +392,7 @@ fn summarize(checked: usize, since: ?[]const u8, world: *const World, found: zig
     std.debug.print("zigdep: checked {d} file{s} ", .{ checked, if (checked == 1) "" else "s" });
     if (since) |ref| std.debug.print("changed since {s} ", .{ref});
     std.debug.print("against ", .{});
-    writeAgainst(world, found);
+    judge.writeAgainst(world, found);
     std.debug.print(", {f}", .{tally});
     // Names declared in them are not checked, and nothing else says so.
     const unparsed = world.index.unparsed;
@@ -634,145 +402,16 @@ fn summarize(checked: usize, since: ?[]const u8, world: *const World, found: zig
     std.debug.print("\n", .{});
 }
 
-/// What the code is judged against, on stderr: the Zig whose std was
-/// read, and before it the release `--zig` names.
-fn writeAgainst(world: *const World, found: zig_env.Found) void {
-    if (world.target) |target| {
-        const release = world.past.?.found.?.table.releases[target];
-        if (found.how == .none) return std.debug.print("Zig {s} as zigdep's history has it, with no zig found and no standard library read", .{release});
-        std.debug.print("Zig {s} as zigdep's history has it, reading the std of ", .{release});
-    }
-    if (found.version) |version| {
-        std.debug.print("Zig {s} ({s})", .{ version, found.std_dir });
-    } else std.debug.print("the std in {s}", .{found.std_dir});
-}
-
-/// With `--zig`, sets `world` to judge against that release of the history
-/// this zigdep embeds, and says so unless `--summary` will. False, having
-/// said which releases it has, when it has no such one.
-fn judge(arena: std.mem.Allocator, io: Io, world: *World, run: Run, found: zig_env.Found) !bool {
-    if (found.how == .none and (run.fix or run.update_baseline)) {
-        std.debug.print("zigdep: no zig found: --fix and --update-baseline go with the Zig the code is built with\n", .{});
-        return false;
-    }
-    const from_zon = run.zig == null and found.how == .none;
-    const version = run.zig orelse if (!from_zon) return true else try zonVersion(arena, io) orelse {
-        std.debug.print("zigdep: no zig to ask where its standard library is, and no release to judge against: put zig on the PATH, name one with --zig-exe or its lib directory with --zig-lib-dir, or name a release with --zig (or run where build.zig.zon has a minimum_zig_version) to judge by zigdep's history alone\n", .{});
-        return false;
-    };
-    const table = history.load(arena) catch |err| switch (err) {
-        error.OutOfMemory => |e| return e,
-        error.NotAHistory => {
-            std.debug.print("zigdep: --zig: the history this zigdep embeds cannot be read\n", .{});
-            return false;
-        },
-    };
-    const release = releaseFor(table, version, from_zon) orelse return false;
-    world.judgeAgainst(table, release);
-    // Not the Zig that will build the code, so said every run.
-    if (!run.summary) sayJudged(world, found, from_zon);
-    return true;
-}
-
-/// The release of `table` that `version` names, where a zon's may be a
-/// dev build of it. Null, having said which it has, when it has none.
-fn releaseFor(table: history.Table, version: []const u8, from_zon: bool) ?u8 {
-    if (history.releaseNamed(table, version)) |release| return release;
-    // A version that does not parse is no release: not the newest.
-    if (from_zon) if (check.parseVersion(version)) |parsed| if (history.releaseOf(table, parsed)) |release| return release;
-    std.debug.print("zigdep: {s} {s}: the history this zigdep embeds has no such release. It has ", .{ if (from_zon) "build.zig.zon's minimum_zig_version" else "--zig", version });
-    for (table.releases, 0..) |name, i| std.debug.print("{s}{s}", .{ if (i == 0) "" else ", ", name });
-    std.debug.print(". For any other Zig, name its standard library with --zig-lib-dir.\n", .{});
-    return null;
-}
-
-/// The line that says what the run is judged against, when `--summary`
-/// does not.
-fn sayJudged(world: *const World, found: zig_env.Found, from_zon: bool) void {
-    if (found.how == .none) {
-        std.debug.print("zigdep: no zig found, so judging against Zig {s}{s} as zigdep's history has it, with no standard library: only std names written out in full are checked, and nothing of `builtin`\n", .{
-            world.past.?.found.?.table.releases[world.target.?], if (from_zon) " (build.zig.zon's minimum_zig_version)" else "",
-        });
-        return;
-    }
-    std.debug.print("zigdep: judging against ", .{});
-    writeAgainst(world, found);
-    std.debug.print("\n", .{});
-}
-
-/// The `minimum_zig_version` of the build.zig.zon in the current
-/// directory, if there is one that has it. Read as ZON, so a comment that
-/// names the field is not it; a zon that does not parse has none.
-fn zonVersion(arena: std.mem.Allocator, io: Io) !?[]const u8 {
-    const text = Io.Dir.cwd().readFileAllocOptions(io, "build.zig.zon", arena, .limited(1 << 20), .of(u8), 0) catch |err| switch (err) {
-        error.OutOfMemory, error.Canceled => |e| return e,
-        else => return null,
-    };
-    var diagnostics: std.zon.parse.Diagnostics = undefined;
-    const zon = std.zon.parse.fromSlice(struct { minimum_zig_version: ?[]const u8 = null }, .{
-        // Its scratch too: a run reads one zon, once.
-        .gpa = arena,
-        .arena = arena,
-        .source = text,
-        .diagnostics = &diagnostics,
-        .ignore_unknown_fields = true,
-    }) catch |err| switch (err) {
-        error.OutOfMemory => |e| return e,
-        error.ParseZon => return null,
-    };
-    return zon.minimum_zig_version;
-}
-
-/// The Zig release the code is judged against, for JSON: `--zig`'s, or
-/// that of the std read.
-fn judgedName(world: *const World, found: zig_env.Found) ?[]const u8 {
-    const target = world.target orelse return found.version;
-    return world.past.?.found.?.table.releases[target];
-}
-
-/// The standard library to read: what `found` names, or with no zig found
-/// an empty one. Null, having said why, when the directory cannot be
-/// opened.
-fn stdSource(io: Io, found: zig_env.Found) !?@import("index.zig").Source {
-    if (found.how == .none) return .{ .memory = &.{.{ .path = "std.zig", .text = "" }} };
-    const dir = Io.Dir.cwd().openDir(io, found.std_dir, .{}) catch |err| switch (err) {
-        error.Canceled => |e| return e,
-        else => {
-            std.debug.print("zigdep: {s}: {t}\n", .{ found.std_dir, err });
-            return null;
-        },
-    };
-    return .{ .dir = .{ .io = io, .dir = dir } };
-}
-
-/// The directory of the standard library to read, or null, having said
-/// why, when there is none to be found. A check with no zig found and none
-/// named gets none (`how == .none`), and is judged by the history alone.
-fn stdDir(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: Io, options: zig_env.Options, checking: bool) !?zig_env.Found {
-    return zig_env.find(gpa, arena, io, options) catch |err| switch (err) {
-        error.ZigNotFound => {
-            if (checking and options.zig_exe == null) return .{ .std_dir = "", .version = null, .how = .none };
-            std.debug.print("zigdep: no zig to ask where its standard library is ({s}): put zig on the PATH, name one with --zig-exe, or name its lib directory with --zig-lib-dir or ZIG_LIB_DIR\n", .{options.zig_exe orelse "zig"});
-            return null;
-        },
-        error.ZigEnvUnreadable => {
-            std.debug.print("zigdep: `{s} env` did not say where its standard library is: name its lib directory with --zig-lib-dir or ZIG_LIB_DIR\n", .{options.zig_exe orelse "zig"});
-            return null;
-        },
-        else => |e| return e,
-    };
-}
-
 /// A command that is not a run: the usage, the version, or why the command
 /// line cannot be run. Returns the exit status.
-fn answer(out: *Io.Writer, command: Command) !u8 {
+fn answer(out: *Io.Writer, command: cli.Command) !u8 {
     switch (command) {
         .run, .ask, .skill => unreachable,
-        .help => try out.writeAll(usage),
+        .help => try out.writeAll(cli.usage),
         .version => try out.print("zigdep {s}\n", .{build_options.version}),
         .usage_error => |message| {
             if (message.len > 0) std.debug.print("zigdep: {s}\n\n", .{message});
-            std.debug.print("{s}", .{usage});
+            std.debug.print("{s}", .{cli.usage});
             return 2;
         },
     }
@@ -782,7 +421,7 @@ fn answer(out: *Io.Writer, command: Command) !u8 {
 
 /// `zigdep skill`: prints what of the guide was asked for, or installs
 /// the stub that hands over to it. Returns the exit status.
-fn printSkill(arena: std.mem.Allocator, io: Io, out: *Io.Writer, what: Skill) !u8 {
+fn printSkill(arena: std.mem.Allocator, io: Io, out: *Io.Writer, what: cli.Skill) !u8 {
     switch (what) {
         .short => for (skill.short) |piece| try out.writeAll(piece),
         .all => try out.writeAll(skill.text),
@@ -803,306 +442,6 @@ fn printSkill(arena: std.mem.Allocator, io: Io, out: *Io.Writer, what: Skill) !u
     }
     try out.flush();
     return 0;
-}
-
-/// What of the guide `zigdep skill` asks for.
-const Skill = union(enum) {
-    /// The guide with its topics left out.
-    short,
-    all,
-    /// Each a topic the guide has.
-    topics: []const []const u8,
-    /// The directory to write `zigdep/SKILL.md` under.
-    install: []const u8,
-};
-
-/// What the command line asks for.
-const Command = union(enum) {
-    run: Run,
-    ask: Ask,
-    skill: Skill,
-    help,
-    version,
-    /// Why the command line cannot be run; empty when the usage alone says.
-    usage_error: []const u8,
-};
-
-/// Which standard library to read.
-const From = struct {
-    zig_exe: ?[]const u8,
-    zig_lib_dir: ?[]const u8,
-};
-
-/// `zigdep explain <name>...` or `zigdep list [<prefix>]`.
-const Ask = struct {
-    what: union(enum) {
-        explain: []const []const u8,
-        list: ?[]const u8,
-    },
-    format: query.ListFormat = .text,
-    zig_exe: ?[]const u8 = null,
-    zig_lib_dir: ?[]const u8 = null,
-};
-
-/// A run over paths, and the options that take a value.
-const Run = struct {
-    paths: []const []const u8 = &.{},
-    /// Cleaned, as `walk.collect` cleans the paths it lists.
-    excludes: []const []const u8 = &.{},
-    zig_exe: ?[]const u8 = null,
-    zig_lib_dir: ?[]const u8 = null,
-    /// `--zig`: the release of the history to judge against.
-    zig: ?[]const u8 = null,
-    format: report.Format = .text,
-    summary: bool = false,
-    only: check.Only = .{},
-    /// Report only what is on a line changed since this commit.
-    diff: ?[]const u8 = null,
-    /// Rewrite the uses that are a rename, then check what is left.
-    fix: bool = false,
-    /// With `fix`: print the diff of what it would write, and write and
-    /// report nothing.
-    dry_run: bool = false,
-    /// Pass over what `deprecated.baseline` holds.
-    check: bool = false,
-    /// Write `deprecated.baseline` from what is found.
-    update_baseline: bool = false,
-    /// With `update_baseline`: let it hold more than it did.
-    raise: bool = false,
-};
-
-/// `-h` and `--help`, `--version`, and an unknown option take effect where
-/// they stand; anything after them is not read.
-fn parseArgs(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocator.Error!Command {
-    if (args.len > 0) {
-        if (std.mem.eql(u8, args[0], "explain")) return parseAsk(arena, .explain, args[1..]);
-        if (std.mem.eql(u8, args[0], "list")) return parseAsk(arena, .list, args[1..]);
-        if (std.mem.eql(u8, args[0], "skill")) return parseSkill(arena, args[1..]);
-    }
-    return parseRun(arena, args);
-}
-
-/// `zigdep skill`, given what follows that word.
-fn parseSkill(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocator.Error!Command {
-    const takes = "zigdep skill takes topics, --all or --install <dir>, or nothing";
-    if (args.len == 0) return .{ .skill = .short };
-    if (std.mem.eql(u8, args[0], "-h") or std.mem.eql(u8, args[0], "--help")) return .help;
-    if (std.mem.eql(u8, args[0], "--all")) return if (args.len == 1) .{ .skill = .all } else .{ .usage_error = takes };
-    var i: usize = 0;
-    if (optionValue(args, &i, "--install")) |dir| {
-        if (dir.len == 0) return .{ .usage_error = "--install needs a directory, such as .claude/skills" };
-        return if (i + 1 == args.len) .{ .skill = .{ .install = dir } } else .{ .usage_error = takes };
-    }
-    for (args) |name| {
-        if (name.len > 0 and name[0] == '-') return .{ .usage_error = takes };
-        if (skill.partOf(name) == null)
-            return .{ .usage_error = try arena.print("zigdep skill has no topic '{s}'; it has {s}", .{ name, try skill.names(arena) }) };
-    }
-    return .{ .skill = .{ .topics = args } };
-}
-
-/// The command line of a check.
-fn parseRun(arena: std.mem.Allocator, args: []const []const u8) std.mem.Allocator.Error!Command {
-    var paths: std.ArrayList([]const u8) = .empty;
-    var excludes: std.ArrayList([]const u8) = .empty;
-    var run: Run = .{};
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) return .help;
-        if (std.mem.eql(u8, arg, "--version")) return .version;
-        if (switched(&run, arg)) continue;
-        const valued = optionWithValue(args, &i) orelse {
-            if (arg.len > 1 and arg[0] == '-') return .{ .usage_error = try arena.print("unknown option '{s}'", .{arg}) };
-            try paths.append(arena, arg);
-            continue;
-        };
-        if (valued.value.len == 0) return .{ .usage_error = valued.option.needs() };
-        if (try set(arena, &run, &excludes, valued.option, valued.value)) |why| return .{ .usage_error = why };
-    }
-    run.paths = paths.items;
-    run.excludes = excludes.items;
-    return whole(run);
-}
-
-/// `run` as a command, or what is wrong with it as a whole.
-fn whole(run: Run) Command {
-    if (run.paths.len == 0) return .{ .usage_error = "" };
-    if (dryRunWith(run)) |why| return .{ .usage_error = why };
-    if (run.check and run.update_baseline) return .{ .usage_error = "--check reads the baseline and --update-baseline writes it: give one" };
-    if (run.raise and !run.update_baseline) return .{ .usage_error = "--raise goes with --update-baseline: it lets the baseline hold more than it did" };
-    if (narrowedBaseline(run)) return .{ .usage_error = "--update-baseline writes all a file has: it does not go with --only, --removed-by or --diff" };
-    if (run.zig != null and (run.fix or run.update_baseline))
-        return .{ .usage_error = "--zig judges against a release other than the standard library read: --fix and --update-baseline go with that Zig installed" };
-    return .{ .run = run };
-}
-
-/// Why `--dry-run` does not go with what else `run` asks, if it does not.
-fn dryRunWith(run: Run) ?[]const u8 {
-    if (!run.dry_run) return null;
-    if (!run.fix) return "--dry-run goes with --fix: it shows what --fix would write";
-    if (run.format != .text) return "--dry-run prints a diff, not reports: --format does not go with it";
-    if (run.check or run.update_baseline) return "--dry-run writes and reports nothing, so it does not go with --check or --update-baseline";
-    return null;
-}
-
-/// Whether `run` writes the baseline from less than all a file has.
-fn narrowedBaseline(run: Run) bool {
-    return run.update_baseline and (run.only.prefix != null or run.only.removed_by != null or run.diff != null);
-}
-
-/// Sets in `run` what `arg` asks for, if it is an option that takes no
-/// value, and says whether it was.
-fn switched(run: *Run, arg: []const u8) bool {
-    const options = [_]struct { []const u8, *bool }{
-        .{ "--summary", &run.summary },
-        .{ "--fix", &run.fix },
-        .{ "--dry-run", &run.dry_run },
-        .{ "--check", &run.check },
-        .{ "--update-baseline", &run.update_baseline },
-        .{ "--raise", &run.raise },
-    };
-    for (options) |option| {
-        if (!std.mem.eql(u8, arg, option[0])) continue;
-        option[1].* = true;
-        return true;
-    }
-    return false;
-}
-
-/// The command line of `zigdep explain` and `zigdep list`, after that word.
-fn parseAsk(arena: std.mem.Allocator, which: Asked, args: []const []const u8) std.mem.Allocator.Error!Command {
-    var names: std.ArrayList([]const u8) = .empty;
-    var ask: Ask = .{ .what = undefined };
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-        if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) return .help;
-        const valued = optionWithValue(args, &i) orelse {
-            if (arg.len > 1 and arg[0] == '-') return .{ .usage_error = try arena.print("unknown option '{s}'", .{arg}) };
-            try names.append(arena, arg);
-            continue;
-        };
-        if (valued.value.len == 0) return .{ .usage_error = valued.option.needs() };
-        if (try setAsk(arena, &ask, which, valued.option, valued.value)) |why| return .{ .usage_error = why };
-    }
-    if (setNames(&ask, which, names.items)) |why| return .{ .usage_error = why };
-    return .{ .ask = ask };
-}
-
-/// Sets what `ask` is of from the names given to `which`. Returns why
-/// they will not do, or null.
-fn setNames(ask: *Ask, which: Asked, names: []const []const u8) ?[]const u8 {
-    switch (which) {
-        .explain => {
-            if (names.len == 0) return "explain needs a name, such as std.mem.indexOf or @intFromEnum";
-            ask.what = .{ .explain = names };
-        },
-        .list => {
-            if (names.len > 1) return "list takes one name to list what is under, such as std.Build";
-            const name = if (names.len == 1) std.mem.trimEnd(u8, names[0], ".") else null;
-            if (name != null and name.?.len == 0) return "list takes a name to list what is under, such as std.Build, or none for every name";
-            ask.what = .{ .list = name };
-        },
-    }
-    return null;
-}
-
-const Asked = enum { explain, list };
-
-/// Sets in `ask` what `option` given `value` asks for. Returns why it will
-/// not do, or null.
-fn setAsk(arena: std.mem.Allocator, ask: *Ask, which: Asked, option: Valued, value: []const u8) std.mem.Allocator.Error!?[]const u8 {
-    switch (option) {
-        .zig_exe => ask.zig_exe = value,
-        .zig_lib_dir => ask.zig_lib_dir = value,
-        .format => {
-            if (which != .list) return "explain has one format: --format is list's";
-            ask.format = std.meta.stringToEnum(query.ListFormat, value) orelse
-                return try arena.print("list's --format takes text, md or json, not '{s}'", .{value});
-        },
-        .exclude, .only, .removed_by, .diff, .zig => return try arena.print("{s} is an option of a check, not of {t}", .{ option.flag(), which }),
-    }
-    return null;
-}
-
-/// Sets in `run`, or adds to `excludes`, what `option` given `value` asks
-/// for. Returns why the value will not do, or null.
-fn set(arena: std.mem.Allocator, run: *Run, excludes: *std.ArrayList([]const u8), option: Valued, value: []const u8) std.mem.Allocator.Error!?[]const u8 {
-    switch (option) {
-        .exclude => try excludes.append(arena, try Io.Dir.path.resolveAlloc(arena, &.{value})),
-        .zig_exe => run.zig_exe = value,
-        .zig_lib_dir => run.zig_lib_dir = value,
-        .format => run.format = std.meta.stringToEnum(report.Format, value) orelse
-            return try arena.print("--format takes text, github or json, not '{s}'", .{value}),
-        // `std.mem.` is `std.mem`.
-        .only => run.only.prefix = std.mem.trimEnd(u8, value, "."),
-        .removed_by => run.only.removed_by = check.parseVersion(value) orelse
-            return try arena.print("--removed-by takes a Zig version such as 0.18.0, not '{s}'", .{value}),
-        .diff => run.diff = value,
-        .zig => run.zig = value,
-    }
-    return null;
-}
-
-/// The options that take a value.
-const Valued = enum {
-    exclude,
-    zig_exe,
-    zig_lib_dir,
-    format,
-    only,
-    removed_by,
-    diff,
-    zig,
-
-    fn flag(option: Valued) []const u8 {
-        return switch (option) {
-            .exclude => "--exclude",
-            .zig_exe => "--zig-exe",
-            .zig_lib_dir => "--zig-lib-dir",
-            .format => "--format",
-            .only => "--only",
-            .removed_by => "--removed-by",
-            .diff => "--diff",
-            .zig => "--zig",
-        };
-    }
-
-    /// What to say when the value is missing.
-    fn needs(option: Valued) []const u8 {
-        return switch (option) {
-            .exclude => "--exclude needs a path",
-            .zig_exe => "--zig-exe needs a path",
-            .zig_lib_dir => "--zig-lib-dir needs a directory",
-            .format => "--format needs text, github or json",
-            .only => "--only needs a name, such as std.mem",
-            .removed_by => "--removed-by needs a Zig version, such as 0.18.0",
-            .diff => "--diff needs a commit: HEAD, origin/main, a hash",
-            .zig => "--zig needs a Zig release, such as 0.16.0",
-        };
-    }
-};
-
-/// The option `args[i.*]` is, if it is one that takes a value, and the
-/// value: "" when it is missing.
-fn optionWithValue(args: []const []const u8, i: *usize) ?struct { option: Valued, value: []const u8 } {
-    for (std.enums.values(Valued)) |option| {
-        if (optionValue(args, i, option.flag())) |value| return .{ .option = option, .value = value };
-    }
-    return null;
-}
-
-/// The value of option `name` if `args[i.*]` is it, given as `name value`
-/// or `name=value`; "" when the value is missing. Moves `i` past a value
-/// given on its own.
-fn optionValue(args: []const []const u8, i: *usize, name: []const u8) ?[]const u8 {
-    const arg = args[i.*];
-    if (std.mem.eql(u8, arg, name)) {
-        i.* += 1;
-        return if (i.* < args.len) args[i.*] else "";
-    }
-    return std.mem.cutPrefix(u8, std.mem.cutPrefix(u8, arg, name) orelse return null, "=");
 }
 
 /// What one run of zigdep in `dir` did.
@@ -1266,18 +605,18 @@ test "--version prints build.zig.zon's version; --help the usage; no path is a u
     const help = try runIn(gpa, io, tmp.dir, &.{"--help"});
     defer help.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, help.term);
-    try std.testing.expectEqualStrings(usage, help.stdout);
+    try std.testing.expectEqualStrings(cli.usage, help.stdout);
 
     const none = try runIn(gpa, io, tmp.dir, &.{});
     defer none.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, none.term);
     try std.testing.expectEqualStrings("", none.stdout);
-    try std.testing.expectEqualStrings(usage, none.stderr);
+    try std.testing.expectEqualStrings(cli.usage, none.stderr);
 
     const unknown = try runIn(gpa, io, tmp.dir, &.{ "--formats", "src" });
     defer unknown.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, unknown.term);
-    try std.testing.expectEqualStrings("zigdep: unknown option '--formats'\n\n" ++ usage, unknown.stderr);
+    try std.testing.expectEqualStrings("zigdep: unknown option '--formats'\n\n" ++ cli.usage, unknown.stderr);
 }
 
 test "a deprecated name is a finding, and exits 1" {
@@ -1325,52 +664,6 @@ test "no standard library to read is exit 2, and says the ways to name one" {
     defer missing.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, missing.term);
     try std.testing.expectEqualStrings("zigdep: nowhere" ++ Io.Dir.path.sep_str ++ "std: FileNotFound\n", missing.stderr);
-}
-
-test "parseArgs: paths and excludes, in any order" {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const run = (try parseArgs(arena, &.{ "src", "--exclude", "./_tmp/", "--exclude=src/vendor", "build.zig" })).run;
-    try std.testing.expectEqual(2, run.paths.len);
-    try std.testing.expectEqualStrings("src", run.paths[0]);
-    try std.testing.expectEqualStrings("build.zig", run.paths[1]);
-    try std.testing.expectEqual(2, run.excludes.len);
-    try std.testing.expectEqualStrings("_tmp", run.excludes[0]);
-    try std.testing.expectEqualStrings(try Io.Dir.path.resolveAlloc(arena, &.{"src/vendor"}), run.excludes[1]);
-    try std.testing.expectEqual(null, run.zig_exe);
-    try std.testing.expectEqual(null, run.zig_lib_dir);
-
-    const named = (try parseArgs(arena, &.{ "--zig-exe", "/opt/zig/zig", "src", "--zig-lib-dir=/opt/zig/lib" })).run;
-    try std.testing.expectEqualStrings("/opt/zig/zig", named.zig_exe.?);
-    try std.testing.expectEqualStrings("/opt/zig/lib", named.zig_lib_dir.?);
-    try std.testing.expectEqualStrings("--zig-exe needs a path", (try parseArgs(arena, &.{ "src", "--zig-exe" })).usage_error);
-    try std.testing.expectEqualStrings("--zig-lib-dir needs a directory", (try parseArgs(arena, &.{ "src", "--zig-lib-dir=" })).usage_error);
-}
-
-test "parseArgs: --format, --summary, --only and --removed-by" {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const plain = (try parseArgs(arena, &.{"src"})).run;
-    try std.testing.expectEqual(.text, plain.format);
-    try std.testing.expect(!plain.summary);
-    try std.testing.expectEqual(null, plain.only.prefix);
-    try std.testing.expectEqual(null, plain.only.removed_by);
-
-    try std.testing.expectEqual(.github, (try parseArgs(arena, &.{ "--format", "github", "src" })).run.format);
-    try std.testing.expectEqual(.json, (try parseArgs(arena, &.{ "src", "--format=json" })).run.format);
-    try std.testing.expect((try parseArgs(arena, &.{ "src", "--summary" })).run.summary);
-    try std.testing.expectEqualStrings("--format takes text, github or json, not 'xml'", (try parseArgs(arena, &.{ "--format", "xml", "src" })).usage_error);
-    try std.testing.expectEqualStrings("--format needs text, github or json", (try parseArgs(arena, &.{ "src", "--format" })).usage_error);
-
-    const narrowed = (try parseArgs(arena, &.{ "--only", "std.mem.", "src", "--removed-by=0.18" })).run;
-    try std.testing.expectEqualStrings("std.mem", narrowed.only.prefix.?);
-    try std.testing.expectEqual(std.SemanticVersion{ .major = 0, .minor = 18, .patch = 0 }, narrowed.only.removed_by.?);
-    try std.testing.expectEqualStrings("--removed-by takes a Zig version such as 0.18.0, not 'next'", (try parseArgs(arena, &.{ "src", "--removed-by", "next" })).usage_error);
-    try std.testing.expectEqualStrings("--only needs a name, such as std.mem", (try parseArgs(arena, &.{ "src", "--only" })).usage_error);
 }
 
 test "--summary says on stderr what was checked, against which Zig, and what was reported, in every format" {
@@ -2190,69 +1483,6 @@ test "the Claude Code hook: what is on the lines an edit changed goes back to th
     try std.testing.expectEqualStrings("zigdep hook: no-such-zigdep is not on the PATH\n", missing.stderr);
 }
 
-test "parseArgs: --diff" {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    try std.testing.expectEqualStrings("origin/main", (try parseArgs(arena, &.{ "--diff", "origin/main", "src" })).run.diff.?);
-    try std.testing.expectEqualStrings("HEAD", (try parseArgs(arena, &.{ "src", "--diff=HEAD", "--fix", "--check" })).run.diff.?);
-    try std.testing.expectEqual(null, (try parseArgs(arena, &.{"src"})).run.diff);
-    try std.testing.expectEqualStrings("--diff needs a commit: HEAD, origin/main, a hash", (try parseArgs(arena, &.{ "src", "--diff" })).usage_error);
-    try std.testing.expectEqualStrings("--update-baseline writes all a file has: it does not go with --only, --removed-by or --diff", (try parseArgs(arena, &.{ "--update-baseline", "--diff", "HEAD", "src" })).usage_error);
-    try std.testing.expectEqualStrings("--diff is an option of a check, not of list", (try parseArgs(arena, &.{ "list", "--diff", "HEAD" })).usage_error);
-}
-
-test "parseArgs: --check and --update-baseline" {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    try std.testing.expect((try parseArgs(arena, &.{ "--check", "src" })).run.check);
-    try std.testing.expect((try parseArgs(arena, &.{ "src", "--update-baseline" })).run.update_baseline);
-    try std.testing.expect((try parseArgs(arena, &.{ "src", "--check", "--fix", "--only", "std.mem" })).run.check);
-    try std.testing.expectEqualStrings("--check reads the baseline and --update-baseline writes it: give one", (try parseArgs(arena, &.{ "--check", "--update-baseline", "src" })).usage_error);
-    try std.testing.expectEqualStrings("--dry-run writes and reports nothing, so it does not go with --check or --update-baseline", (try parseArgs(arena, &.{ "--fix", "--dry-run", "--check", "src" })).usage_error);
-    try std.testing.expectEqualStrings("--update-baseline writes all a file has: it does not go with --only, --removed-by or --diff", (try parseArgs(arena, &.{ "--update-baseline", "--only", "std.mem", "src" })).usage_error);
-    try std.testing.expect((try parseArgs(arena, &.{ "--update-baseline", "--raise", "src" })).run.raise);
-    try std.testing.expectEqualStrings("--raise goes with --update-baseline: it lets the baseline hold more than it did", (try parseArgs(arena, &.{ "--check", "--raise", "src" })).usage_error);
-}
-
-test "parseArgs: --fix, and --dry-run with it" {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    try std.testing.expect(!(try parseArgs(arena, &.{"src"})).run.fix);
-    const fixing = (try parseArgs(arena, &.{ "src", "--fix" })).run;
-    try std.testing.expect(fixing.fix and !fixing.dry_run);
-    const dry = (try parseArgs(arena, &.{ "--dry-run", "--fix", "src" })).run;
-    try std.testing.expect(dry.fix and dry.dry_run);
-    try std.testing.expectEqualStrings("--dry-run goes with --fix: it shows what --fix would write", (try parseArgs(arena, &.{ "--dry-run", "src" })).usage_error);
-}
-
-test "parseArgs: skill" {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const takes = "zigdep skill takes topics, --all or --install <dir>, or nothing";
-
-    try std.testing.expect((try parseArgs(arena, &.{"skill"})).skill == .short);
-    try std.testing.expect((try parseArgs(arena, &.{ "skill", "--all" })).skill == .all);
-    try std.testing.expectEqualStrings(".claude/skills", (try parseArgs(arena, &.{ "skill", "--install", ".claude/skills" })).skill.install);
-    try std.testing.expectEqualStrings("out", (try parseArgs(arena, &.{ "skill", "--install=out" })).skill.install);
-    const topics = (try parseArgs(arena, &.{ "skill", "fix", "allow" })).skill.topics;
-    try std.testing.expectEqual(2, topics.len);
-    try std.testing.expectEqualStrings("allow", topics[1]);
-
-    try std.testing.expectEqualStrings(takes, (try parseArgs(arena, &.{ "skill", "--all", "fix" })).usage_error);
-    try std.testing.expectEqualStrings(takes, (try parseArgs(arena, &.{ "skill", "--install", "a", "b" })).usage_error);
-    try std.testing.expectEqualStrings(takes, (try parseArgs(arena, &.{ "skill", "--everything" })).usage_error);
-    try std.testing.expectEqualStrings("--install needs a directory, such as .claude/skills", (try parseArgs(arena, &.{ "skill", "--install" })).usage_error);
-    try std.testing.expectEqualStrings("zigdep skill has no topic 'fixes'; it has findings, fix, allow, baseline, output, build", (try parseArgs(arena, &.{ "skill", "fixes" })).usage_error);
-    try std.testing.expectEqualStrings("skill", (try parseArgs(arena, &.{ "src", "skill" })).run.paths[1]);
-}
-
 test "zigdep skill prints the guide, a topic, or the whole" {
     const io = std.testing.io;
     const gpa = std.testing.allocator;
@@ -2281,34 +1511,6 @@ test "zigdep skill prints the guide, a topic, or the whole" {
     const stub = try tmp.dir.readFileAlloc(io, "skills/zigdep/SKILL.md", gpa, .limited(1 << 16));
     defer gpa.free(stub);
     try std.testing.expectEqualStrings(skill.stub, stub);
-}
-
-test "parseArgs: explain and list" {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const explain = (try parseArgs(arena, &.{ "explain", "std.mem.indexOf", "--zig-exe", "/opt/zig", "@intFromEnum" })).ask;
-    try std.testing.expectEqual(2, explain.what.explain.len);
-    try std.testing.expectEqualStrings("@intFromEnum", explain.what.explain[1]);
-    try std.testing.expectEqualStrings("/opt/zig", explain.zig_exe.?);
-
-    try std.testing.expectEqual(null, (try parseArgs(arena, &.{"list"})).ask.what.list);
-    const list = (try parseArgs(arena, &.{ "list", "--format=md", "std.Build.", "--zig-lib-dir", "/lib" })).ask;
-    try std.testing.expectEqualStrings("std.Build", list.what.list.?);
-    try std.testing.expectEqual(.md, list.format);
-    try std.testing.expectEqualStrings("/lib", list.zig_lib_dir.?);
-
-    try std.testing.expectEqualStrings("explain needs a name, such as std.mem.indexOf or @intFromEnum", (try parseArgs(arena, &.{"explain"})).usage_error);
-    try std.testing.expectEqualStrings("explain has one format: --format is list's", (try parseArgs(arena, &.{ "explain", "std", "--format", "json" })).usage_error);
-    try std.testing.expectEqualStrings("list takes one name to list what is under, such as std.Build", (try parseArgs(arena, &.{ "list", "std.mem", "std.fmt" })).usage_error);
-    try std.testing.expectEqualStrings("list's --format takes text, md or json, not 'github'", (try parseArgs(arena, &.{ "list", "--format", "github" })).usage_error);
-    try std.testing.expectEqualStrings("--only is an option of a check, not of list", (try parseArgs(arena, &.{ "list", "--only", "std.mem" })).usage_error);
-    try std.testing.expectEqualStrings("unknown option '--summary'", (try parseArgs(arena, &.{ "explain", "--summary", "std" })).usage_error);
-    try std.testing.expect(try parseArgs(arena, &.{ "list", "--help" }) == .help);
-    // Only as the first word: after it, a path of that name.
-    try std.testing.expectEqualStrings("list", (try parseArgs(arena, &.{ "src", "list" })).run.paths[1]);
-    try std.testing.expectEqualStrings("./list", (try parseArgs(arena, &.{"./list"})).run.paths[0]);
 }
 
 test "list and explain say what the zig's own std says, and explain exits 1 for a name not to write" {
@@ -2356,7 +1558,7 @@ test "list and explain say what the zig's own std says, and explain exits 1 for 
     const usage_error = try runIn(gpa, io, tmp.dir, &.{"explain"});
     defer usage_error.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, usage_error.term);
-    try std.testing.expectEqualStrings("zigdep: explain needs a name, such as std.mem.indexOf or @intFromEnum\n\n" ++ usage, usage_error.stderr);
+    try std.testing.expectEqualStrings("zigdep: explain needs a name, such as std.mem.indexOf or @intFromEnum\n\n" ++ cli.usage, usage_error.stderr);
 
     // Nothing listed under a name: what it is, as explain says it, and
     // exit 1 for one that is gone or never was.
@@ -2394,21 +1596,6 @@ test "list and explain say what the zig's own std says, and explain exits 1 for 
     try std.testing.expectEqualStrings("builtin.os: the `builtin` module is written by a zig, and there was none to ask: name one with --zig-exe\n", unwritten.stdout);
 }
 
-test "parseArgs: help, version and usage errors" {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    try std.testing.expect(try parseArgs(arena, &.{ "src", "--help" }) == .help);
-    try std.testing.expect(try parseArgs(arena, &.{ "-h", "-x" }) == .help);
-    try std.testing.expect(try parseArgs(arena, &.{ "--version", "src" }) == .version);
-    try std.testing.expectEqualStrings("--exclude needs a path", (try parseArgs(arena, &.{ "src", "--exclude" })).usage_error);
-    try std.testing.expectEqualStrings("--exclude needs a path", (try parseArgs(arena, &.{ "src", "--exclude=" })).usage_error);
-    try std.testing.expectEqualStrings("unknown option '-x'", (try parseArgs(arena, &.{ "-x", "--help" })).usage_error);
-    try std.testing.expectEqualStrings("", (try parseArgs(arena, &.{})).usage_error);
-    try std.testing.expectEqualStrings("", (try parseArgs(arena, &.{ "--exclude", "src" })).usage_error);
-}
-
 test {
     _ = @import("allow.zig");
     _ = @import("baseline.zig");
@@ -2416,6 +1603,7 @@ test {
     _ = @import("cases.zig");
     _ = @import("catalog.zig");
     _ = @import("check.zig");
+    _ = @import("cli.zig");
     _ = @import("deprecated.zig");
     _ = @import("diff.zig");
     _ = @import("children.zig");
@@ -2426,6 +1614,7 @@ test {
     _ = @import("golden_gen.zig");
     _ = @import("history_gen.zig");
     _ = @import("index.zig");
+    _ = @import("judge.zig");
     _ = @import("language.zig");
     _ = @import("markers.zig");
     _ = @import("overlay.zig");
@@ -2436,6 +1625,7 @@ test {
     _ = @import("versions.zig");
     _ = @import("walk.zig");
     _ = @import("world.zig");
+    _ = @import("write.zig");
     _ = @import("zig_env.zig");
 }
 
