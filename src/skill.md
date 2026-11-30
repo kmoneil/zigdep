@@ -200,9 +200,11 @@ call, rather than renaming.
 ### fix
 
 `zigdep --fix <paths>` rewrites a use only where the code keeps its
-meaning: the new name is the same declaration under another name, or the
+meaning: the new name is the same declaration under another name, the
 old function does nothing but pass its arguments on, as
-`std.fmt.allocPrint(gpa, f, args)` does to `gpa.print(f, args)`.
+`std.fmt.allocPrint(gpa, f, args)` does to `gpa.print(f, args)`, or what
+std says to use does the same, as `@memmove(dest[0..source.len],
+source)` does for `std.mem.copyForwards(T, dest, source)`.
 `--fix --dry-run` prints the diff and writes nothing:
 
 ```zig
@@ -222,9 +224,10 @@ $ zigdep --fix --dry-run a.zig
  const std = @import("std");
  pub fn label(gpa: std.mem.Allocator, buf: []u8, name: []const u8) ![]u8 {
 -    const dot = std.mem.indexOfScalar(u8, name, '.') orelse name.len;
-+    const dot = std.mem.findScalar(u8, name, '.') orelse name.len;
-     std.mem.copyForwards(u8, buf, name[0..dot]);
+-    std.mem.copyForwards(u8, buf, name[0..dot]);
 -    return std.fmt.allocPrint(gpa, "{s}!", .{buf[0..dot]});
++    const dot = std.mem.findScalar(u8, name, '.') orelse name.len;
++    @memmove(buf[0..dot], name[0..dot]);
 +    return gpa.print("{s}!", .{buf[0..dot]});
  }
 ```
@@ -235,9 +238,12 @@ Run `zig fmt` after: a new name is seldom the old one's length. Then do
 the rest by hand. What is left is left because a rewrite could change
 what the code does:
 
-- **no replacement named**: std gives words, not a name. Above,
-  `std.mem.copyForwards` says "use @memmove instead", and `@memmove`
-  takes two slices of one length and no type.
+- **no replacement named**: std gives words, not a name.
+  `std.array_list.Managed` says only "Deprecated."; the hint zigdep
+  gives with it says what to write.
+- **an argument it would read twice**: `@memmove(dest[0..source.len],
+  source)` reads source twice, so a source that does more than be read,
+  a call say, is left. Put it in a `const` first.
 - **not a rename**: the replacement is another declaration, or the use is
   not a plain call of it: the old function kept in a `const`. Read both
   declarations before changing the call: `zigdep explain <name>` says

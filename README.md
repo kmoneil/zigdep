@@ -109,12 +109,15 @@ nothing. [docs/findings.md](docs/findings.md) has the details.
   `std.mem.find`;
 - the old function only passes its arguments on:
   `std.fmt.allocPrint(gpa, f, args)` to `gpa.print(f, args)`;
-- `@intFromFloat(x)` to `@trunc(x)`.
+- `@intFromFloat(x)` to `@trunc(x)`;
+- `std.mem.copyForwards(u8, buf, text)` to
+  `@memmove(buf[0..text.len], text)`.
 
 ```console
 $ zigdep --fix --dry-run src     # show the diff, write nothing
 $ zigdep --fix src
-src/text.zig:31:13: deprecated: std.mem.copyForwards: use @memmove instead
+src/text.zig:12:33: deprecated: std.array_list.Managed
+    hint: use std.ArrayList, the allocator passed to each method
 zigdep: rewrote 212 uses in 40 files, left 3 (reached through a value 2, no replacement named 1)
 ```
 

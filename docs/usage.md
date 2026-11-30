@@ -26,7 +26,17 @@ The README shows each of these in short; this is the whole of it.
   goes, as they give an integer where the result is one;
 - `std.meta.fieldNames(T)`, where the file says what kind of type `T` is:
   it becomes what its own body reads, `@typeInfo(T).@"enum".field_names`
-  for an enum, and the same for a struct or a union.
+  for an enum, and the same for a struct or a union;
+- `std.mem.copyForwards(T, dest, source)` and `copyBackwards`, which say
+  "use @memmove instead": each copies all of source to the start of dest,
+  which may be longer, and `@memmove` takes two as long. So the call
+  becomes `@memmove(dest, source)` where the code shows they are as long
+  (`x[a..b]` is `b - a` long and `x[a..]` is `x.len - a`, so
+  `all[i .. all.len - 1]` and `all[i + 1 ..]` are, as are
+  `buf[0..text.len]` and `text`), and `@memmove(dest[0..n], source)`,
+  with `n` source's length, where it does not. Either reads source again,
+  so it is made only where source does nothing but be read: a name, a
+  field, a literal, or a slice of those.
 
 It then reports what is left, and says on stderr how many it rewrote and
 how many it left, by why:
@@ -34,7 +44,8 @@ how many it left, by why:
 ```console
 $ zigdep --fix --dry-run src     # the diff, and nothing written
 $ zigdep --fix src
-src/text.zig:31:13: deprecated: std.mem.copyForwards: use @memmove instead
+src/text.zig:12:33: deprecated: std.array_list.Managed
+    hint: use std.ArrayList, the allocator passed to each method
 zigdep: rewrote 212 uses in 40 files, left 3 (reached through a value 2, no replacement named 1)
 ```
 
@@ -45,6 +56,8 @@ Left for a person:
   (`const fmt = std.fmt;` in a block), which may be its last: Zig rejects
   a local constant nothing uses;
 - a member reached through a value;
+- a source `@memmove` would read twice that does more than be read
+  (`std.mem.copyForwards(u8, buf, next())`): put it in a `const` first;
 - `@intFromEnum` and `@enumFromInt`, which `zig fmt` rewrites;
 - a use under an allow comment.
 

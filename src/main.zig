@@ -750,17 +750,17 @@ test "--fix rewrites the renames and reports what is left; --dry-run shows the d
     defer tmp.cleanup();
     const before =
         \\const std = @import("std");
-        \\pub fn f(buf: []u8, text: []const u8) void {
+        \\pub fn f(text: []const u8) void {
         \\    _ = std.mem.indexOfScalar(u8, text, ' ');
-        \\    std.mem.copyForwards(u8, buf, text);
+        \\    _ = std.array_list.Managed(u8);
         \\}
         \\
     ;
     const after =
         \\const std = @import("std");
-        \\pub fn f(buf: []u8, text: []const u8) void {
+        \\pub fn f(text: []const u8) void {
         \\    _ = std.mem.findScalar(u8, text, ' ');
-        \\    std.mem.copyForwards(u8, buf, text);
+        \\    _ = std.array_list.Managed(u8);
         \\}
         \\
     ;
@@ -775,10 +775,10 @@ test "--fix rewrites the renames and reports what is left; --dry-run shows the d
         \\+++ b/a.zig
         \\@@ -1,5 +1,5 @@
         \\ const std = @import("std");
-        \\ pub fn f(buf: []u8, text: []const u8) void {
+        \\ pub fn f(text: []const u8) void {
         \\-    _ = std.mem.indexOfScalar(u8, text, ' ');
         \\+    _ = std.mem.findScalar(u8, text, ' ');
-        \\     std.mem.copyForwards(u8, buf, text);
+        \\     _ = std.array_list.Managed(u8);
         \\ }
         \\
     , dry.stdout);
@@ -790,7 +790,7 @@ test "--fix rewrites the renames and reports what is left; --dry-run shows the d
     const fixed = try runIn(gpa, io, tmp.dir, &.{ "--fix", "." });
     defer fixed.deinit(gpa);
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, fixed.term);
-    try std.testing.expectEqualStrings("a.zig:4:13: deprecated: std.mem.copyForwards: use @memmove instead\n", fixed.stdout);
+    try std.testing.expectEqualStrings("a.zig:4:24: deprecated: std.array_list.Managed\n    hint: use std.ArrayList, the allocator passed to each method\n", fixed.stdout);
     try std.testing.expectEqualStrings("zigdep: rewrote 1 use in 1 file, left 1 (no replacement named 1)\n", fixed.stderr);
     const written = try tmp.dir.readFileAlloc(io, "a.zig", gpa, .limited(1 << 16));
     defer gpa.free(written);
@@ -1618,6 +1618,7 @@ test {
     _ = @import("language.zig");
     _ = @import("markers.zig");
     _ = @import("overlay.zig");
+    _ = @import("memmove.zig");
     _ = @import("mend.zig");
     _ = @import("query.zig");
     _ = @import("report.zig");

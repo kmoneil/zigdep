@@ -96,6 +96,9 @@ pub const Finding = struct {
         /// The rewrite would take out a use of a name local to the
         /// function, and with its last use Zig rejects the file.
         local_name,
+        /// The rewrite would read an argument twice, and reading it may
+        /// do more: `std.mem.copyForwards(T, dest, f())` to `@memmove`.
+        read_twice,
 
         /// Why, as `--fix`'s line on stderr says it.
         pub fn text(left: Left) []const u8 {
@@ -109,6 +112,7 @@ pub const Finding = struct {
                 .not_read => "not in the standard library read",
                 .kind_unknown => "the kind of type not known",
                 .local_name => "a local name it would leave unused",
+                .read_twice => "an argument it would read twice",
             };
         }
     };
