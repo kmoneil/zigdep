@@ -140,9 +140,15 @@ fn rowOf(name: []const u8) ?usize {
 /// Appends a finding to `out` for each use in `tree` of a builtin function
 /// the Zig in use deprecates. Allocated with `arena`.
 pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayList(Finding)) Index.Error!void {
-    for (tree.tokens.items(.tag), 0..) |tag, i| {
-        if (tag != .builtin) continue;
-        const token: Ast.TokenIndex = @intCast(i);
+    // By the call, rather than its name's token: `@intFromFloat`'s rewrite
+    // reads its arguments.
+    for (tree.nodes.items(.tag), 0..) |tag, n| {
+        switch (tag) {
+            .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => {},
+            else => continue,
+        }
+        const call: Ast.Node.Index = @fromBackingInt(@intCast(n));
+        const token = tree.nodeMainToken(call);
         const at = rowOf(tree.tokenSlice(token)) orelse continue;
         // Asked only now: most files use none of them.
         const held = (try world.builtins()).held[at] orelse continue;
@@ -157,7 +163,7 @@ pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayL
             .confidence = .exact,
             .left = .builtin,
         };
-        if (std.mem.eql(u8, row.name, "@intFromFloat")) try truncFix(arena, tree, token, &finding);
+        if (std.mem.eql(u8, row.name, "@intFromFloat")) try truncFix(arena, tree, call, &finding);
         try out.append(arena, finding);
     }
 }
@@ -166,12 +172,12 @@ pub fn check(arena: Allocator, tree: *const Ast, world: *World, out: *std.ArrayL
 /// `@intFromFloat` does: around one of them it says nothing more.
 const rounding = [_][]const u8{ "@floor", "@ceil", "@round", "@trunc" };
 
-/// The rewrite for `@intFromFloat` at `token`, which the language
+/// The rewrite for the `@intFromFloat` call `call`, which the language
 /// reference says is `@trunc` itself: `@trunc(x)` for `@intFromFloat(x)`,
 /// and `@floor(x)` alone for `@intFromFloat(@floor(x))`, since `@floor`
 /// gives an integer where the result is one.
-fn truncFix(arena: Allocator, tree: *const Ast, token: Ast.TokenIndex, finding: *Finding) Allocator.Error!void {
-    const call = callAt(tree, token) orelse return;
+fn truncFix(arena: Allocator, tree: *const Ast, call: Ast.Node.Index, finding: *Finding) Allocator.Error!void {
+    const token = tree.nodeMainToken(call);
     var buffer: [2]Ast.Node.Index = undefined;
     const params = tree.builtinCallParams(&buffer, call) orelse return;
     if (params.len != 1) return;
@@ -188,18 +194,6 @@ fn truncFix(arena: Allocator, tree: *const Ast, token: Ast.TokenIndex, finding: 
     const last = tree.lastToken(call);
     finding.fix = .{ .start = tree.tokenStart(token), .end = tree.tokenStart(last) + tree.tokenSlice(last).len, .text = tree.getNodeSource(inner) };
     finding.hint = try arena.print("{s} alone does it here: it gives an integer where the result is one", .{tree.tokenSlice(tree.nodeMainToken(inner))});
-}
-
-/// The builtin call whose name is `token`.
-fn callAt(tree: *const Ast, token: Ast.TokenIndex) ?Ast.Node.Index {
-    for (0..tree.nodes.len) |n| {
-        const node: Ast.Node.Index = @fromBackingInt(@intCast(n));
-        switch (tree.nodeTag(node)) {
-            .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => if (tree.nodeMainToken(node) == token) return node,
-            else => {},
-        }
-    }
-    return null;
 }
 
 /// A std that lists `builtins`, and whose `zig fmt` names `rewritten`.
