@@ -21,22 +21,45 @@ build.zig:9:26: deprecated: std.builtin.OptimizeMode, use std.lang.Optimize
 No build step, nothing to configure, and no output when there is nothing
 to report.
 
-> **Status:** in development, for Zig 0.17.1. There are no release
-> binaries yet: build it from source.
+> **Status:** early (0.1), for Zig 0.17.1.
 
 ## Install
 
-With Zig 0.17.1:
+| Where | How |
+|---|---|
+| macOS, Linux | `brew install kmoneil/tap/zigdep` |
+| Anywhere | a binary from the [latest release](https://github.com/kmoneil/zigdep/releases/latest) |
+| From source | `zig build -Doptimize=safe` with Zig 0.17.1, which leaves it in `zig-out/bin/` |
+| In your `zig build` | as a package, with nothing installed: [docs/ci.md](docs/ci.md) |
+
+Homebrew moves to each release by itself, after checking every file's
+build provenance. Each release carries a binary for Linux, macOS and
+Windows on x86-64 and arm64, named
+`zigdep-<linux|darwin|windows>-<amd64|arm64>` (`.exe` on Windows), with
+`SHA256SUMS` and a build-provenance attestation for every file.
+
+<details>
+<summary>Verify a download</summary>
+
+On an Apple-silicon Mac, for example:
 
 ```sh
-git clone https://github.com/kmoneil/zigdep
-cd zigdep
-zig build -Doptimize=safe
-# then put zig-out/bin/zigdep on your PATH
+curl -fLO https://github.com/kmoneil/zigdep/releases/latest/download/zigdep-darwin-arm64
+curl -fLO https://github.com/kmoneil/zigdep/releases/latest/download/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS
+gh attestation verify zigdep-darwin-arm64 --repo kmoneil/zigdep
+chmod +x zigdep-darwin-arm64 && mv zigdep-darwin-arm64 /usr/local/bin/zigdep
 ```
 
-To run it from your own `zig build` with nothing installed, see
-[docs/ci.md](docs/ci.md).
+A binary downloaded with a browser on macOS is quarantined; clear it with
+`xattr -d com.apple.quarantine zigdep`. `curl` does not set the flag.
+
+Releases are reproducible: a tag built with the Zig its `build.zig.zon`
+names as `minimum_zig_version`, from ziglang.org, gives the same bytes
+wherever it is built (`zig build release`), and CI builds every change
+on Linux and on macOS and compares them.
+
+</details>
 
 ## Quick start
 
