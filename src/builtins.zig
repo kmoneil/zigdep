@@ -80,13 +80,7 @@ pub const Known = struct {
         var known: Known = .{};
         const list = try index.sourceText(list_path) orelse return known;
         const render = try index.sourceText(render_path) orelse "";
-        // A std that has a builtin is of the Zig that added it, or a
-        // later one.
-        var at_least = version;
-        for (table) |row| {
-            if (!lists(list, row.arrived orelse continue)) continue;
-            if (at_least == null or at_least.?.order(row.since) == .lt) at_least = row.since;
-        }
+        const at_least = versionFloor(list, version);
         for (table, &known.held) |row, *held| {
             if (!lists(list, row.name)) continue;
             const holds = if (row.arrived) |arrived|
@@ -120,6 +114,18 @@ pub const Known = struct {
 /// Whether the std `index` is over lists the builtin function `name`.
 pub fn listed(index: *Index, name: []const u8) Index.Error!bool {
     return lists(try index.sourceText(list_path) orelse return false, name);
+}
+
+/// The oldest Zig a std that lists `list` can be of: `version`, or the
+/// newest that added a builtin the list has, if later. A std that has a
+/// builtin is of the Zig that added it, or a later one.
+fn versionFloor(list: []const u8, version: ?std.SemanticVersion) ?std.SemanticVersion {
+    var at_least = version;
+    for (table) |row| {
+        if (!lists(list, row.arrived orelse continue)) continue;
+        if (at_least == null or at_least.?.order(row.since) == .lt) at_least = row.since;
+    }
+    return at_least;
 }
 
 /// Whether `source`, Zig code, has `name` as a string literal.
