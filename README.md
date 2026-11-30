@@ -93,7 +93,9 @@ What it does not see:
 - a value whose type would take running code to know: an `anytype`, what
   a `for` captures, the result of a generic's method;
 - a type from another file of your project;
-- deprecations in your dependencies.
+- deprecations in your dependencies;
+- a file reached through a symlink under a directory named, as zigvet
+  and gnarl do not follow one either (named outright, it is checked).
 
 Nothing is matched by name alone (`allocator.dupe` is not
 `std.Build.dupe`), and where zigdep cannot tell what a name is, it says
