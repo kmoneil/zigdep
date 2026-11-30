@@ -677,6 +677,17 @@ const PassedOn = struct {
 /// The call the function declared at `node` makes, if making it is all
 /// the function does: `return callee(a, b);` or `return a.callee(b);`,
 /// `a` and `b` its parameters in their order.
+/// Whether `args` are the parameters `params` has left, each once and in
+/// their order.
+fn passesInOrder(tree: *const Ast, params: *Ast.full.FnProto.Iterator, args: []const Node.Index) bool {
+    var at: usize = 0;
+    while (params.next()) |param| : (at += 1) {
+        const name = identifier(tree, param.name_token orelse return false);
+        if (at >= args.len or !isName(tree, args[at], name)) return false;
+    }
+    return at == args.len;
+}
+
 fn passedOn(tree: *const Ast, node: Node.Index) ?PassedOn {
     const proto_node, const value = soleReturn(tree, node) orelse return null;
     var call_buffer: [1]Node.Index = undefined;
@@ -690,16 +701,9 @@ fn passedOn(tree: *const Ast, node: Node.Index) ?PassedOn {
     const first_name = identifier(tree, first.name_token orelse return null);
     // Whether the first parameter is what the method is called on.
     const on_first = tree.nodeTag(callee) == .field_access and isName(tree, tree.nodeData(callee).node_and_token[0], first_name);
-    var passed: usize = 0;
-    if (!on_first) {
-        if (call.ast.params.len == 0 or !isName(tree, call.ast.params[0], first_name)) return null;
-        passed = 1;
-    }
-    while (params.next()) |param| : (passed += 1) {
-        const name = identifier(tree, param.name_token orelse return null);
-        if (passed >= call.ast.params.len or !isName(tree, call.ast.params[passed], name)) return null;
-    }
-    if (passed != call.ast.params.len) return null;
+    var passed = proto.iterate(tree);
+    if (on_first) _ = passed.next();
+    if (!passesInOrder(tree, &passed, call.ast.params)) return null;
     return .{ .callee = callee, .skipped = @intFromBool(on_first), .first_type = first.type_expr };
 }
 
