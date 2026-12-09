@@ -17,20 +17,20 @@
 # no binary pinned here.
 set -euo pipefail
 
-version=v0.10.0
+version=v0.12.0
 
 case "${RUNNER_OS}-${RUNNER_ARCH}" in
 Linux-X64)
 	asset=gnarl-linux-amd64
-	sum=7e3fa887e7ca6959a5c7667f832a3bbda9e91b3267aab2aa60ef2b906cb97078
+	sum=260359584b1766d368114514496c98b3bc04f776fc826dee8fac7ea4a2c4e5ee
 	;;
 macOS-ARM64)
 	asset=gnarl-darwin-arm64
-	sum=592ebe8ca81df21aa6cc36fb3f9f823320578ebaf34f42456611f5e0b84db3ba
+	sum=f5db481f914b05e20df5c7110a2a2efead2a8fe8e2e5fe56ffa596c9e338bd0c
 	;;
 Windows-X64)
 	asset=gnarl-windows-amd64.exe
-	sum=daccd45da45ebdbd17f084dbc0d857c283c3cf148339ec69ccd61d54f9f1bcad
+	sum=c106c1f3d6f181318ca4e179624b7a998801b8c70a8e22d3c366ef76ab390d2a
 	;;
 *)
 	echo "install-gnarl: no gnarl binary pinned for ${RUNNER_OS}-${RUNNER_ARCH}" >&2

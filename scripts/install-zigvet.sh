@@ -14,20 +14,20 @@
 # no binary pinned here.
 set -euo pipefail
 
-version=v0.45.0
+version=v0.56.0
 
 case "${RUNNER_OS}-${RUNNER_ARCH}" in
 Linux-X64)
 	asset=zigvet-linux-amd64
-	sum=cb933cf088e73f116e6b62b34ae2ac8bf31ba6892df6089eb817b16c71486506
+	sum=03d158c092916244183665d1f1a8c343a7cb6698c48c9a73498926fd97416de6
 	;;
 macOS-ARM64)
 	asset=zigvet-darwin-arm64
-	sum=ab7d64e236b431e63296d5bbaa71b4962ee26a75f69e93d036661d1e61ef91cb
+	sum=ce200397334cf10dd316db93bcb4b37c10133760ba2d60e5c94a58855c7e7c4e
 	;;
 Windows-X64)
 	asset=zigvet-windows-amd64.exe
-	sum=4406fb716350def519a6973910abd98848ce4b7187562f7274abc7a15c8673a8
+	sum=2f244e631f9f50b13a65340d3970ce0c0cebf49b849569018cf48a08dc392764
 	;;
 *)
 	echo "install-zigvet: no zigvet binary pinned for ${RUNNER_OS}-${RUNNER_ARCH}" >&2
