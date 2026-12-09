@@ -41,11 +41,13 @@ library of the Zig you build with.
 
 ```console
 $ zigdep src build.zig
-src/text.zig:12:20: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
-src/text.zig:31:25: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
-src/main.zig:9:16: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
-build.zig:9:26: deprecated: std.builtin.OptimizeMode, use std.lang.Optimize
+build.zig:9:38: deprecated: std.builtin.OptimizeMode, use std.lang.Optimize
     hint: to be removed after 0.18.0
+src/main.zig:5:21: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+src/text.zig:5:25: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+src/text.zig:11:31: deprecated: std.array_list.Managed
+    hint: use std.ArrayList, the allocator passed to each method
+src/text.zig:20:20: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
 ```
 
 No build step, nothing to configure, and no output when there is nothing
