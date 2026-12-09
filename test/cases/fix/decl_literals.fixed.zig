@@ -13,4 +13,9 @@ pub fn modes() [3]std.lang.Optimize {
     return all;
 }
 
+/// A field's default is such a place, its type being the field's.
+pub const Options = struct {
+    optimize: std.lang.Optimize = .safe,
+};
+
 // error

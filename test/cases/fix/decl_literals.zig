@@ -13,9 +13,15 @@ pub fn modes() [3]std.lang.Optimize {
     return all;
 }
 
+/// A field's default is such a place, its type being the field's.
+pub const Options = struct {
+    optimize: std.lang.Optimize = .ReleaseSafe,
+};
+
 // error
 //
 // :10:37: error: deprecated: std.lang.Optimize.ReleaseFast, use .fast
 // :11:40: error: deprecated: std.lang.Optimize.Debug, use .debug
 // :11:48: error: deprecated: std.lang.Optimize.ReleaseSmall, use .small
 // :12:15: error: deprecated: std.lang.Optimize.ReleaseSafe, use .safe
+// :18:36: error: deprecated: std.lang.Optimize.ReleaseSafe, use .safe
