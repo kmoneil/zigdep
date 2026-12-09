@@ -29,6 +29,10 @@
 # the rest. For master nothing tracked changes: what it writes is under
 # .zig-cache/new-zig/<version>/, and it is a look at the next release.
 #
+# It runs tools/cache_trim.sh first, and what the checklist says to read
+# is in that cache: read it before the cache is emptied, here or by hand,
+# or run this again.
+#
 # Exit status: 0 when every step ran and nothing is left to do by hand;
 # 1 when the checklist has something to do by hand; 2 on a usage error,
 # a tool missing, or index.json not to be had.
@@ -61,6 +65,9 @@ else
 	echo "new-zig: needs sha256sum or shasum" >&2
 	exit 2
 fi
+
+# Before anything here writes under .zig-cache: over its cap, it is emptied.
+tools/cache_trim.sh || exit 2
 
 index=$(mktemp) || exit 2
 trap 'rm -f "$index"' EXIT
