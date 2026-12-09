@@ -10,7 +10,8 @@
 # latest tag, or HEAD while there is none. --head is the same, and defaults to the working tree, changes
 # not yet committed included. Both are built with -Doptimize=ReleaseSafe; a
 # ref's build is kept in .zig-cache/corpus-diff, keyed by commit and Zig
-# version, so the next run reuses it.
+# version, so the next run reuses it, until tools/cache_trim.sh, run here
+# before the builds, finds the cache over its cap and empties it.
 #
 # The directories are the arguments, or else the lines of corpus.txt in the
 # repository root, which is gitignored because it names paths on this
@@ -70,6 +71,7 @@ for i in "${!dirs[@]}"; do
 	dirs[$i]=$(cd "${dirs[$i]}" && pwd)
 done
 
+"$root/tools/cache_trim.sh" >&2 || fail "tools/cache_trim.sh failed"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 zig_version=$(zig version)

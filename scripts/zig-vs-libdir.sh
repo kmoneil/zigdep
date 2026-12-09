@@ -63,7 +63,9 @@ if [ ${#versions[@]} -eq 0 ]; then
 	exit 2
 fi
 
-# Built safe, as released, where the build cache keeps it.
+# Built safe, as released, where the build cache keeps it: a cache that
+# tools/cache_trim.sh empties first when it is over its cap.
+"$root/tools/cache_trim.sh" >&2 || exit 2
 prefix="$root/.zig-cache/zig-vs-libdir"
 (cd "$root" && zig build -Doptimize=safe --prefix "$prefix")
 zigdep="$prefix/bin/zigdep"

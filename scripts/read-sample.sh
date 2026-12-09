@@ -64,6 +64,7 @@ if [ ${#dirs[@]} -eq 0 ]; then
 	while IFS= read -r dir; do dirs+=("$dir"); done <"$tmp/dirs"
 fi
 if [ -z "$zigdep" ]; then
+	"$root/tools/cache_trim.sh" >&2 || exit 2
 	(cd "$root" && zig build -Doptimize=ReleaseSafe --prefix "$tmp/zigdep") >&2 || {
 		echo "read-sample: the working tree does not build" >&2
 		exit 2

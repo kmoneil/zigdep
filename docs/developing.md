@@ -76,3 +76,16 @@ one. It:
 8. says where the `@deprecated` builtin proposal (Zig issue 36703) stands.
 
 It ends with a checklist: what it did, what to read, what to do by hand.
+
+## The build cache
+
+Zig keeps every build it makes in `.zig-cache` and lets none go.
+`tools/cache_trim.sh` empties it once it is over 8 GB
+(`tools/cache_trim.sh 2` for another cap, `0` to empty it now), which
+costs the next build its full time. The scripts that build into it
+(`scripts/corpus-diff.sh`, `scripts/read-sample.sh`,
+`scripts/zig-vs-libdir.sh`, `tools/new-zig`) run it first; before a long
+run of `zig build test` it is run by hand, and never while a build runs.
+With the cache go the builds `corpus-diff.sh` keeps there and what
+`tools/new-zig` left to read under `.zig-cache/new-zig/`: read that
+first, or run it again.
