@@ -59,6 +59,11 @@ to report.
 brew install kmoneil/tap/zigdep   # macOS, Linux
 ```
 
+```powershell
+scoop bucket add kmoneil https://github.com/kmoneil/scoop-bucket   # Windows
+scoop install kmoneil/zigdep
+```
+
 Or take a binary for Linux, macOS or Windows from the
 [latest release](https://github.com/kmoneil/zigdep/releases/latest), each
 with its `SHA256SUMS` line and a build-provenance attestation, or build it

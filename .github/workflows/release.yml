@@ -2,8 +2,8 @@
 # this re-runs the full gate on the tagged commit rather than trusting that it
 # was green on main, and refuses a tag that disagrees with the version in
 # build.zig.zon, which is what `zigdep --version` prints. Once it is public,
-# kmoneil/homebrew-tap is told, and moves its zigdep to the release after
-# checking and installing it.
+# kmoneil/homebrew-tap and kmoneil/scoop-bucket are told, and each moves its
+# zigdep to the release after checking and installing it.
 name: release
 
 on:
@@ -215,3 +215,32 @@ jobs:
             -f event_type=zigdep-released \
             -f "client_payload[tag]=${TAG}"
           echo "asked the tap to bump to ${TAG}"
+
+  # The same for the Scoop bucket: kmoneil/scoop-bucket's bump-zigdep workflow
+  # rewrites bucket/zigdep.json, checks provenance, installs it with Scoop on
+  # Windows, and only then lands it. Its own job, so a red says which of the
+  # two was not told.
+  bump-the-bucket:
+    name: tell the bucket
+    needs: publish
+    if: ${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: dispatch to kmoneil/scoop-bucket
+        env:
+          GH_TOKEN: ${{ secrets.TAP_DISPATCH_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "TAP_DISPATCH_TOKEN is not set, so the Scoop manifest was not bumped." >&2
+            echo "scoop install kmoneil/zigdep still fetches the previous release." >&2
+            echo >&2
+            echo "To fix it for ${TAG} now:" >&2
+            echo "  gh workflow run bump-zigdep.yml --repo kmoneil/scoop-bucket -f tag=${TAG}" >&2
+            exit 1
+          fi
+          gh api repos/kmoneil/scoop-bucket/dispatches \
+            -f event_type=zigdep-released \
+            -f "client_payload[tag]=${TAG}"
+          echo "asked the bucket to bump to ${TAG}"

@@ -30,12 +30,13 @@ to report.
 | Where | How |
 |---|---|
 | macOS, Linux | `brew install kmoneil/tap/zigdep` |
+| Windows | `scoop bucket add kmoneil https://github.com/kmoneil/scoop-bucket` then `scoop install kmoneil/zigdep` |
 | Anywhere | a binary from the [latest release](https://github.com/kmoneil/zigdep/releases/latest) |
 | From source | `zig build -Doptimize=safe` with Zig 0.17.1, which leaves it in `zig-out/bin/` |
 | In your `zig build` | as a package, with nothing installed: [docs/ci.md](docs/ci.md) |
 
-Homebrew moves to each release by itself, after checking every file's
-build provenance. Each release carries a binary for Linux, macOS and
+Homebrew and Scoop move to each release by themselves, after checking every
+file's build provenance. Each release carries a binary for Linux, macOS and
 Windows on x86-64 and arm64, named
 `zigdep-<linux|darwin|windows>-<amd64|arm64>` (`.exe` on Windows), with
 `SHA256SUMS` and a build-provenance attestation for every file.
