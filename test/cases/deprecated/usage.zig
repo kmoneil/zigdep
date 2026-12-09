@@ -30,6 +30,12 @@ pub fn fine() void {
     _ = &m;
 }
 
+/// A field's default is one too, where the field's type is written.
+pub const Fields = struct {
+    by_name: std.StringHashMapUnmanaged(u32) = .{},
+    by_id: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+};
+
 // error
 //
 // :8:48: error: deprecated: std.heap.ArenaAllocator.State: default initialization is deprecated, use .init
@@ -37,3 +43,4 @@ pub fn fine() void {
 // :18:16: error: deprecated: std.AutoArrayHashMapUnmanaged, use std.array_hash_map.Auto
 // :18:54: error: deprecated: std.array_hash_map.Custom: default initialization is deprecated, use .empty
 // :24:39: error: deprecated: std.enums.EnumMap: default initialization is deprecated, use .empty
+// :35:48: error: deprecated: std.hash_map.HashMapUnmanaged: default initialization is deprecated, use .empty

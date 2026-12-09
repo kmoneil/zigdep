@@ -53,7 +53,8 @@ a type from another file of the project.
 A field, an enum tag or a decl literal written with no path is reported
 where the code says what it is a member of:
 
-- an annotation, or `T{ ... }`;
+- an annotation, on a declaration or on a field with a default, or
+  `T{ ... }`;
 - an argument of a function whose parameter type is written:
   `b.createModule(.{ .optimize = .ReleaseSafe })` reaches
   `std.lang.Optimize.ReleaseSafe`, use `.safe`;
@@ -79,7 +80,7 @@ CI workflow, is not seen.
 ## Default initialization, and hints from std's source
 
 `T{}` or `.{}` is reported for the types std says are to be made with
-`.empty` or `.init`:
+`.empty` or `.init`, as a field's default too:
 
 ```
 src/map.zig:13:13: deprecated: std.hash_map.HashMapUnmanaged: default initialization is deprecated, use .empty

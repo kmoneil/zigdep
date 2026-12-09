@@ -27,6 +27,13 @@ pub fn build(b: *std.Build) void {
     _ = b.dependency("x", .{ .optimize = .ReleaseSmall });
 }
 
+/// A field's default, as the field's type says: a decl literal std marks,
+/// and one it does not.
+pub const Options = struct {
+    optimize: std.lang.Optimize = .ReleaseSafe,
+    size: std.lang.Optimize = .small,
+};
+
 // error
 //
 // :8:38: error: deprecated: std.lang.Optimize.ReleaseFast, use .fast
@@ -34,3 +41,4 @@ pub fn build(b: *std.Build) void {
 // :18:33: error: deprecated: std.Build.LazyPath.cwd_relative, use std.Build.Graph.cwdRelativePath
 // :19:22: error: deprecated: std.lang.Optimize.ReleaseSafe, use .safe
 // :24:18: error: deprecated: std.Build.Step.Run.StdIo.zig_test, use std.Build.Step.Run.StdIo.protocol
+// :33:36: error: deprecated: std.lang.Optimize.ReleaseSafe, use .safe

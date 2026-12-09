@@ -1061,17 +1061,15 @@ const Walker = struct {
 
     /// Checks what in `node` has a result type `node` gives it, the way a
     /// field, an enum tag or a decl literal is written with no path: the
-    /// initializer of a declaration with a type, the fields of `T{ ... }`,
+    /// initializer of a declaration with a type, the default of a
+    /// container's field with one, the fields of `T{ ... }`,
     /// the elements of `[_]T{ ... }`, the arguments of a call of a function
     /// the index has, the other side of `==` and `!=`, and what is assigned
     /// to a value whose type is known.
     fn checkResults(w: *Walker, node: Node.Index) Index.Error!void {
         const tree = w.tree;
         var call_buffer: [1]Node.Index = undefined;
-        if (tree.fullVarDecl(node)) |decl| {
-            const expected = try w.typeAt(decl.ast.type_node.unwrap() orelse return) orelse return;
-            return w.checkResult(decl.ast.init_node.unwrap() orelse return, expected, .exact);
-        }
+        if (try w.checkTyped(node)) return;
         if (try w.checkInit(node)) return;
         if (tree.fullCall(&call_buffer, node)) |call| return w.checkArguments(call);
         switch (tree.nodeTag(node)) {
@@ -1087,6 +1085,24 @@ const Walker = struct {
             },
             else => {},
         }
+    }
+
+    /// Checks `node` if it is a declaration or a container's field: where
+    /// its type is written, its initializer or its default as that type
+    /// says (`names: std.StringHashMapUnmanaged(u32) = .{},`). Says whether
+    /// it was one.
+    fn checkTyped(w: *Walker, node: Node.Index) Index.Error!bool {
+        const tree = w.tree;
+        // The type, then the value.
+        const written: [2]Node.OptionalIndex = if (tree.fullVarDecl(node)) |decl|
+            .{ decl.ast.type_node, decl.ast.init_node }
+        else if (tree.fullContainerField(node)) |field|
+            .{ field.ast.type_expr, field.ast.value_expr }
+        else
+            return false;
+        const expected = try w.typeAt(written[0].unwrap() orelse return true) orelse return true;
+        try w.checkResult(written[1].unwrap() orelse return true, expected, .exact);
+        return true;
     }
 
     /// Checks `node` if it is `T{ ... }` or `[_]T{ ... }`, the fields of the
