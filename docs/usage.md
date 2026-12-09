@@ -62,10 +62,21 @@ whatever it would leave; `--fix` exits 1 when it leaves any:
 
 ```console
 $ zigdep --fix --dry-run src     # the diff, and nothing written
+--- a/src/text.zig
++++ b/src/text.zig
+...
+-    const end = std.mem.indexOfScalar(u8, line, ' ') orelse line.len;
++    const end = std.mem.findScalar(u8, line, ' ') orelse line.len;
+...
+-    return std.fmt.allocPrint(gpa, "{d} words", .{n});
++    return gpa.print("{d} words", .{n});
+...
+zigdep: would rewrite 2 uses in 1 file, left 2 (no replacement named 1, gone from this Zig 1)
 $ zigdep --fix src
-src/text.zig:12:33: deprecated: std.array_list.Managed
+src/main.zig:5:21: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+src/text.zig:11:31: deprecated: std.array_list.Managed
     hint: use std.ArrayList, the allocator passed to each method
-zigdep: rewrote 212 uses in 40 files, left 3 (reached through a value 2, no replacement named 1)
+zigdep: rewrote 2 uses in 1 file, left 2 (no replacement named 1, gone from this Zig 1)
 ```
 
 Left for a person:
@@ -100,13 +111,18 @@ is new, a name a file did not use or more uses of one than it had:
 
 ```console
 $ zigdep --update-baseline build.zig src
-zigdep: wrote deprecated.baseline: 98 uses of deprecated names in 31 files
+src/main.zig:5:21: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+zigdep: wrote deprecated.baseline: 4 uses of deprecated names in 2 files
+$ echo 'pub const at = std.mem.indexOfScalar(u8, "a b", 32);' >> src/text.zig
 $ zigdep --check build.zig src
-src/text.zig:12:20: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
-src/text.zig:40:22: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+src/main.zig:5:21: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+src/text.zig:5:25: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+src/text.zig:22:24: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
 zigdep: src/text.zig: 2 uses of std.mem.indexOfScalar, and deprecated.baseline holds 1
 ```
 
+- It holds deprecated names. One that is gone, as `std.io.getStdOut` is
+  here, is reported by the update and by every check until it is changed.
 - It counts and does not hold lines, so code that moves does not fail the
   check. Every use of the name is shown when there is one too many, since
   no count says which is the new one.
@@ -139,8 +155,9 @@ a commit, as `git diff <ref>` shows it, uncommitted edits included:
 branch.
 
 ```console
+$ echo 'pub const at = std.mem.indexOfScalar(u8, "a b", 32);' >> src/text.zig
 $ zigdep --diff HEAD build.zig src
-src/text.zig:40:22: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+src/text.zig:22:24: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
 ```
 
 - A file git does not track, and does not ignore, has every line changed;

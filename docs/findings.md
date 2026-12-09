@@ -32,8 +32,8 @@ file says what the value is:
 
 ```console
 $ zigdep build.zig
-build.zig:31:11: deprecated: std.Build.lazyDependency (b is a std.Build), use std.Build.dependencyLazy
-build.zig:44:9: deprecated: std.Build.Step.Run.addDirectoryArg (run is a std.Build.Step.Run), use std.Build.Step.Run.addDirectoryArg2
+build.zig:11:11: deprecated: std.Build.lazyDependency (b is a std.Build), use std.Build.dependencyLazy
+build.zig:15:9: deprecated: std.Build.Step.Run.addDirectoryArg (run is a std.Build.Step.Run), use std.Build.Step.Run.addDirectoryArg2
 ```
 
 The type is read from:
@@ -123,8 +123,8 @@ it (every release from 0.11.0):
 
 ```console
 $ zigdep src
-src/main.zig:9:16: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
-src/text.zig:14:20: removed: std.mem.split was removed in 0.15.1 (deprecated since 0.11.0), use std.mem.splitSequence
+src/main.zig:5:21: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+src/text.zig:6:22: removed: std.mem.split was removed in 0.15.1 (deprecated since 0.11.0), use std.mem.splitSequence
 ```
 
 The history is read from the std of every release when zigdep is built.

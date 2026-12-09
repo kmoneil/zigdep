@@ -1594,10 +1594,13 @@ test "list and explain say what the zig's own std says, and explain exits 1 for 
     try std.testing.expectEqualStrings("builtin.os: the `builtin` module is written by a zig, and there was none to ask: name one with --zig-exe\n", unwritten.stdout);
 }
 
-/// The project the README's console blocks are run in, each block from
-/// this: a build.zig and two files that use names Zig 0.17.1 has
-/// deprecated, and one it no longer has.
-const readme_project = [_]struct { path: []const u8, source: []const u8 }{
+/// A file of a project that a document's console blocks are run in.
+const ProjectFile = struct { path: []const u8, source: []const u8 };
+
+/// The project the console blocks of the README and of the pages under
+/// docs/ are run in, each block from this: a build.zig and two files that
+/// use names Zig 0.17.1 has deprecated, and one it no longer has.
+const readme_project = [_]ProjectFile{
     .{ .path = "build.zig", .source =
     \\const std = @import("std");
     \\
@@ -1650,6 +1653,87 @@ const readme_project = [_]struct { path: []const u8, source: []const u8 }{
     },
 };
 
+/// The project docs/findings.md's console blocks are run in: a build.zig
+/// with two deprecated methods, each reached through a value, and two
+/// files that each use a name Zig 0.17.1 no longer has. Nothing else in
+/// it is reported, so a block shows one kind of finding alone.
+const findings_project = [_]ProjectFile{
+    .{ .path = "build.zig", .source =
+    \\const std = @import("std");
+    \\
+    \\pub fn build(b: *std.Build) void {
+    \\    const exe = b.addExecutable(.{
+    \\        .name = "words",
+    \\        .root_module = b.createModule(.{
+    \\            .root_source_file = b.path("src/main.zig"),
+    \\            .target = b.graph.host,
+    \\        }),
+    \\    });
+    \\    if (b.lazyDependency("zlib", .{})) |zlib| {
+    \\        exe.root_module.linkLibrary(zlib.artifact("z"));
+    \\    }
+    \\    const run = b.addRunArtifact(exe);
+    \\    run.addDirectoryArg(b.path("data"));
+    \\    b.step("run", "Count the words under data/").dependOn(&run.step);
+    \\}
+    \\
+    },
+    .{ .path = "src/main.zig", .source =
+    \\const std = @import("std");
+    \\const text = @import("text.zig");
+    \\
+    \\pub fn main() !void {
+    \\    const out = std.io.getStdOut().writer();
+    \\    try out.print("{d} words\n", .{text.count("a few words")});
+    \\}
+    \\
+    },
+    .{ .path = "src/text.zig", .source =
+    \\const std = @import("std");
+    \\
+    \\/// How many words `line` holds, a space between each two.
+    \\pub fn count(line: []const u8) usize {
+    \\    var n: usize = 0;
+    \\    var it = std.mem.split(u8, line, " ");
+    \\    while (it.next()) |_| n += 1;
+    \\    return n;
+    \\}
+    \\
+    },
+};
+
+/// The project the console blocks of the document at `doc_path` are run in.
+fn projectOf(doc_path: []const u8) []const ProjectFile {
+    return if (std.mem.eql(u8, doc_path, "docs/findings.md")) &findings_project else &readme_project;
+}
+
+/// The documents whose console blocks are run: the README and every page
+/// under docs/, by name.
+fn documents(arena: std.mem.Allocator, io: Io) ![]const []const u8 {
+    var paths: std.ArrayList([]const u8) = .empty;
+    try paths.append(arena, "README.md");
+    var dir = try Io.Dir.cwd().openDir(io, "docs", .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (std.mem.endsWith(u8, entry.name, ".md")) try paths.append(arena, try arena.print("docs/{s}", .{entry.name}));
+    }
+    walk.sortUnique(&paths);
+    return paths.items;
+}
+
+/// Writes `project` under `sub` of `dir`: a git work tree with all of it
+/// committed where `committed`, for a command that asks git what changed.
+fn writeProject(arena: std.mem.Allocator, io: Io, dir: Io.Dir, sub: []const u8, project: []const ProjectFile, committed: bool) !void {
+    try dir.createDirPath(io, try arena.print("{s}/src", .{sub}));
+    for (project) |file| try dir.writeFile(io, .{ .sub_path = try arena.print("{s}/{s}", .{ sub, file.path }), .data = file.source });
+    if (!committed) return;
+    var in = try dir.openDir(io, sub, .{});
+    defer in.close(io);
+    try gitIn(arena, io, in, &.{ "init", "-q", "." });
+    try commitAll(arena, io, in);
+}
+
 /// `echo '<text>' >> <path>`, as a console block shows a line added to a
 /// file: done here, with no shell.
 fn appendShown(arena: std.mem.Allocator, io: Io, dir: Io.Dir, command: []const u8) !void {
@@ -1680,7 +1764,7 @@ fn printedBy(arena: std.mem.Allocator, io: Io, dir: Io.Dir, command: []const u8)
     return std.mem.concat(arena, u8, &.{ ran.stdout, ran.stderr });
 }
 
-test "the README's console blocks, and the site's home page's: each command prints what is shown under it" {
+test "the console blocks of the README and of every page under docs/: each command prints what is shown under it" {
     const docs = @import("docs.zig");
     const io = std.testing.io;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -1695,28 +1779,32 @@ test "the README's console blocks, and the site's home page's: each command prin
 
     var blocks: usize = 0;
     var ok = true;
-    for ([_][]const u8{ "README.md", "docs/index.md" }) |doc_path| {
+    for (try documents(arena, io)) |doc_path| {
         const doc = try Io.Dir.cwd().readFileAlloc(io, doc_path, arena, .limited(1 << 20));
-        for (try docs.shown(arena, doc)) |shown| {
-            // Each block starts from the project as it was.
+        const all = try docs.shown(arena, doc);
+        for (all, 0..) |shown, i| {
+            // Each block starts from the project as it was, committed
+            // where a command of it asks git what changed.
             if (shown.opens) blocks += 1;
             const sub = try arena.print("{d}", .{blocks});
-            if (shown.opens) {
-                try tmp.dir.createDirPath(io, try arena.print("{s}/src", .{sub}));
-                for (readme_project) |file| try tmp.dir.writeFile(io, .{ .sub_path = try arena.print("{s}/{s}", .{ sub, file.path }), .data = file.source });
-            }
+            if (shown.opens) try writeProject(arena, io, tmp.dir, sub, projectOf(doc_path), docs.given(all, i, "--diff"));
             var dir = try tmp.dir.openDir(io, sub, .{});
             defer dir.close(io);
+            const printed = printedBy(arena, io, dir, shown.command) catch |err| {
+                std.debug.print("{s}:{d}: `{s}`: {t}\n", .{ doc_path, shown.line, shown.command, err });
+                return err;
+            };
             // Where the std is differs by machine: shown as a Linux package has it.
-            const got = try std.mem.replaceOwned(u8, arena, try printedBy(arena, io, dir, shown.command), found.std_dir, "/usr/lib/zig/std");
+            const got = try std.mem.replaceOwned(u8, arena, printed, found.std_dir, "/usr/lib/zig/std");
             if (try docs.sameAs(arena, shown.printed, got)) continue;
             std.debug.print("{s}:{d}: `{s}` is shown printing:\n{s}and prints:\n{s}", .{ doc_path, shown.line, shown.command, shown.printed, got });
             ok = false;
         }
     }
     try std.testing.expect(ok);
-    // The README's five and the home page's one, each with a command.
-    try std.testing.expect(blocks >= 6);
+    // The README's five and seven under docs/: the home page's and
+    // agents.md's one, usage.md's three, findings.md's two.
+    try std.testing.expect(blocks >= 12);
 }
 
 test {

@@ -2,7 +2,7 @@
 //! report holds is listed there, and every name listed there is a key a
 //! report holds. And `docs/agents.md` shows the hook script as it is.
 //! And what a document's console blocks are made of, for the test in
-//! main.zig that runs each command the README shows.
+//! main.zig that runs each command the README and the pages of docs/ show.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -132,6 +132,17 @@ pub fn shown(arena: Allocator, doc: []const u8) ![]Shown {
     return all.items;
 }
 
+/// Whether a command of the block that `all[first]` opens is given
+/// `option`, as an argument of its own.
+pub fn given(all: []const Shown, first: usize, option: []const u8) bool {
+    for (all[first..], 0..) |one, i| {
+        if (i != 0 and one.opens) break;
+        var it = std.mem.tokenizeScalar(u8, one.command, ' ');
+        while (it.next()) |argument| if (std.mem.eql(u8, argument, option)) return true;
+    }
+    return false;
+}
+
 /// The line that stands for any lines, none too, in what a block shows
 /// printed.
 const elided = "...";
@@ -204,6 +215,15 @@ test "shown: the commands of console blocks, each with what is under it" {
 
     try std.testing.expectError(error.PrintedBeforeACommand, shown(arena, "```console\nprinted\n```\n"));
     try std.testing.expectError(error.Unclosed, shown(arena, "```console\n$ zigdep src\n"));
+
+    // An option of one block's commands is not one of the next block's,
+    // and part of another argument is not it.
+    try std.testing.expect(given(all, 0, "list"));
+    try std.testing.expect(given(all, 0, "src"));
+    try std.testing.expect(!given(all, 0, "skill"));
+    try std.testing.expect(!given(all, 0, "std"));
+    try std.testing.expect(given(all, 2, "skill"));
+    try std.testing.expect(!given(all, 2, "list"));
 }
 
 test "sameAs: line for line, and `...` for any lines" {
