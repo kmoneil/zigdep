@@ -6,7 +6,7 @@
     // The gnarl release the code is judged by. A gnarl that counts
     // otherwise refuses `--check` and names both releases, so a commit
     // cannot pass on one gnarl and fail on another.
-    .gnarl = "0.10.0",
+    .gnarl = "0.12.0",
     // The plumbing every file checked goes through: the walk that finds
     // it, the check that parses it, and the child nodes asked for node by
     // node. The rules run per node too (deprecated.zig, builtins.zig,
