@@ -1,4 +1,13 @@
+---
+title: What it reports
+nav_order: 3
+---
+
 # What zigdep reports, and how it knows
+{: .no_toc }
+
+1. TOC
+{:toc}
 
 zigdep parses each file with `std.zig.Ast`, the compiler's own parser, and
 follows each name it uses into the standard library of the Zig in use

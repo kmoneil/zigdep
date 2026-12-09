@@ -1,4 +1,13 @@
+---
+title: Working through findings
+nav_order: 2
+---
+
 # Working through findings
+{: .no_toc }
+
+1. TOC
+{:toc}
 
 The README shows each of these in short; this is the whole of it.
 

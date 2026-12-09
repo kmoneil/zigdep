@@ -1,3 +1,8 @@
+---
+title: In a build and in CI
+nav_order: 7
+---
+
 # zigdep in a build and in CI
 
 ## In zig build
@@ -35,9 +40,9 @@ zigdep.has_side_effects = true;
 b.step("zigdep", "Fail on a use of a name Zig has deprecated").dependOn(&zigdep.step);
 ```
 
-[scripts/dependency-build.sh](../scripts/dependency-build.sh) builds zigdep
-this way in an empty project and runs the step over a clean file and over
-one with a deprecated name.
+[scripts/dependency-build.sh](https://github.com/kmoneil/zigdep/blob/main/scripts/dependency-build.sh)
+builds zigdep this way in an empty project and runs the step over a clean
+file and over one with a deprecated name.
 
 ## In a pull request
 
@@ -60,4 +65,5 @@ zigdep --diff HEAD^1 --format github build.zig src
 When the history the job fetched does not have the commit, `--diff` exits
 2 and says so: it never passes for want of a commit to compare with.
 zigdep's own CI runs the `--diff` line on every pull request: the
-`changed-lines` job in [ci.yml](../.github/workflows/ci.yml).
+`changed-lines` job in
+[ci.yml](https://github.com/kmoneil/zigdep/blob/main/.github/workflows/ci.yml).
