@@ -19,6 +19,14 @@ so zigvet and gnarl need to be on the PATH.
   a declaration.
 - `zig build test -Dupdate` rewrites expectations that moved and the
   golden list; read the diff.
+- Each command in a console block of the README, and of the site's home
+  page, is run in the small project those blocks show (`readme_project`
+  in `src/main.zig`), every block from that project as it was, and has to
+  print what is under it: stdout, then stderr. A line that is `...`
+  stands for any lines. A block may add a line to a file with
+  `echo '...' >> path`; no other command is run. The blocks are written
+  for the Zig `build.zig.zon` names, and under another the test is
+  skipped.
 
 ## Measuring on code nobody here wrote
 

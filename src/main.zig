@@ -1594,6 +1594,131 @@ test "list and explain say what the zig's own std says, and explain exits 1 for 
     try std.testing.expectEqualStrings("builtin.os: the `builtin` module is written by a zig, and there was none to ask: name one with --zig-exe\n", unwritten.stdout);
 }
 
+/// The project the README's console blocks are run in, each block from
+/// this: a build.zig and two files that use names Zig 0.17.1 has
+/// deprecated, and one it no longer has.
+const readme_project = [_]struct { path: []const u8, source: []const u8 }{
+    .{ .path = "build.zig", .source =
+    \\const std = @import("std");
+    \\
+    \\pub fn build(b: *std.Build) void {
+    \\    const exe = b.addExecutable(.{
+    \\        .name = "words",
+    \\        .root_module = b.createModule(.{
+    \\            .root_source_file = b.path("src/main.zig"),
+    \\            .target = b.graph.host,
+    \\            .optimize = b.option(std.builtin.OptimizeMode, "optimize", "How to build") orelse .Debug,
+    \\        }),
+    \\    });
+    \\    b.installArtifact(exe);
+    \\}
+    \\
+    },
+    .{ .path = "src/main.zig", .source =
+    \\const std = @import("std");
+    \\const text = @import("text.zig");
+    \\
+    \\pub fn main() !void {
+    \\    const out = std.io.getStdOut().writer();
+    \\    try out.print("{s}\n", .{text.first("a few words")});
+    \\}
+    \\
+    },
+    .{ .path = "src/text.zig", .source =
+    \\const std = @import("std");
+    \\
+    \\/// The first word of `line`, or all of it.
+    \\pub fn first(line: []const u8) []const u8 {
+    \\    const end = std.mem.indexOfScalar(u8, line, ' ') orelse line.len;
+    \\    return line[0..end];
+    \\}
+    \\
+    \\/// The words of `line`, for the caller to free.
+    \\pub fn words(gpa: std.mem.Allocator, line: []const u8) ![][]const u8 {
+    \\    var list = std.array_list.Managed([]const u8).init(gpa);
+    \\    errdefer list.deinit();
+    \\    var it = std.mem.tokenizeScalar(u8, line, ' ');
+    \\    while (it.next()) |word| try list.append(word);
+    \\    return list.toOwnedSlice();
+    \\}
+    \\
+    \\/// "<n> words", for the caller to free.
+    \\pub fn count(gpa: std.mem.Allocator, n: usize) ![]u8 {
+    \\    return std.fmt.allocPrint(gpa, "{d} words", .{n});
+    \\}
+    \\
+    },
+};
+
+/// `echo '<text>' >> <path>`, as a console block shows a line added to a
+/// file: done here, with no shell.
+fn appendShown(arena: std.mem.Allocator, io: Io, dir: Io.Dir, command: []const u8) !void {
+    const open = "echo '";
+    const close = "' >> ";
+    const end = std.mem.find(u8, command, close) orelse return error.NotACommandTheTestRuns;
+    const path = command[end + close.len ..];
+    const before = try dir.readFileAlloc(io, path, arena, .limited(1 << 16));
+    try dir.writeFile(io, .{ .sub_path = path, .data = try std.mem.concat(arena, u8, &.{ before, command[open.len..end], "\n" }) });
+}
+
+/// What `command`, as a console block shows it, prints in `dir`: all of
+/// its stdout, then all of its stderr. Either `zigdep` and its arguments,
+/// none of them quoted, or an `echo` that adds a line to a file.
+fn printedBy(arena: std.mem.Allocator, io: Io, dir: Io.Dir, command: []const u8) ![]const u8 {
+    if (std.mem.startsWith(u8, command, "echo '")) {
+        try appendShown(arena, io, dir, command);
+        return "";
+    }
+    var args: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.tokenizeScalar(u8, command, ' ');
+    if (!std.mem.eql(u8, it.next() orelse "", "zigdep")) return error.NotACommandTheTestRuns;
+    while (it.next()) |arg| try args.append(arena, arg);
+    // `skill` reads no standard library, and takes no zig to ask.
+    const skill_asked = args.items.len != 0 and std.mem.eql(u8, args.items[0], "skill");
+    const ran = if (skill_asked) try runAsGiven(arena, io, dir, args.items) else try runIn(arena, io, dir, args.items);
+    try std.testing.expect(ran.term == .exited);
+    return std.mem.concat(arena, u8, &.{ ran.stdout, ran.stderr });
+}
+
+test "the README's console blocks, and the site's home page's: each command prints what is shown under it" {
+    const docs = @import("docs.zig");
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // What is shown is what the std of one Zig marks: build.zig.zon's.
+    const found = try zig_env.find(arena, arena, io, .{ .zig_exe = test_options.zig_exe });
+    if (!std.mem.eql(u8, found.version.?, test_options.minimum_zig_version)) return error.SkipZigTest;
+
+    var blocks: usize = 0;
+    var ok = true;
+    for ([_][]const u8{ "README.md", "docs/index.md" }) |doc_path| {
+        const doc = try Io.Dir.cwd().readFileAlloc(io, doc_path, arena, .limited(1 << 20));
+        for (try docs.shown(arena, doc)) |shown| {
+            // Each block starts from the project as it was.
+            if (shown.opens) blocks += 1;
+            const sub = try arena.print("{d}", .{blocks});
+            if (shown.opens) {
+                try tmp.dir.createDirPath(io, try arena.print("{s}/src", .{sub}));
+                for (readme_project) |file| try tmp.dir.writeFile(io, .{ .sub_path = try arena.print("{s}/{s}", .{ sub, file.path }), .data = file.source });
+            }
+            var dir = try tmp.dir.openDir(io, sub, .{});
+            defer dir.close(io);
+            // Where the std is differs by machine: shown as a Linux package has it.
+            const got = try std.mem.replaceOwned(u8, arena, try printedBy(arena, io, dir, shown.command), found.std_dir, "/usr/lib/zig/std");
+            if (try docs.sameAs(arena, shown.printed, got)) continue;
+            std.debug.print("{s}:{d}: `{s}` is shown printing:\n{s}and prints:\n{s}", .{ doc_path, shown.line, shown.command, shown.printed, got });
+            ok = false;
+        }
+    }
+    try std.testing.expect(ok);
+    // The README's five and the home page's one, each with a command.
+    try std.testing.expect(blocks >= 6);
+}
+
 test {
     _ = @import("allow.zig");
     _ = @import("baseline.zig");

@@ -11,11 +11,13 @@ library of the Zig you build with.
 
 ```console
 $ zigdep src build.zig
-src/text.zig:12:20: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
-src/text.zig:31:25: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
-src/main.zig:9:16: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
-build.zig:9:26: deprecated: std.builtin.OptimizeMode, use std.lang.Optimize
+build.zig:9:38: deprecated: std.builtin.OptimizeMode, use std.lang.Optimize
     hint: to be removed after 0.18.0
+src/main.zig:5:21: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+src/text.zig:5:25: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+src/text.zig:11:31: deprecated: std.array_list.Managed
+    hint: use std.ArrayList, the allocator passed to each method
+src/text.zig:20:20: deprecated: std.fmt.allocPrint, use std.mem.Allocator.print
 ```
 
 No build step, nothing to configure, and no output when there is nothing
@@ -118,10 +120,21 @@ nothing. [docs/findings.md](docs/findings.md) has the details.
 
 ```console
 $ zigdep --fix --dry-run src     # show the diff, write nothing
+--- a/src/text.zig
++++ b/src/text.zig
+...
+-    const end = std.mem.indexOfScalar(u8, line, ' ') orelse line.len;
++    const end = std.mem.findScalar(u8, line, ' ') orelse line.len;
+...
+-    return std.fmt.allocPrint(gpa, "{d} words", .{n});
++    return gpa.print("{d} words", .{n});
+...
+zigdep: would rewrite 2 uses in 1 file, left 2 (no replacement named 1, gone from this Zig 1)
 $ zigdep --fix src
-src/text.zig:12:33: deprecated: std.array_list.Managed
+src/main.zig:5:21: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+src/text.zig:11:31: deprecated: std.array_list.Managed
     hint: use std.ArrayList, the allocator passed to each method
-zigdep: rewrote 212 uses in 40 files, left 3 (reached through a value 2, no replacement named 1)
+zigdep: rewrote 2 uses in 1 file, left 2 (no replacement named 1, gone from this Zig 1)
 ```
 
 The rest is left for you, and reported. Run `zig fmt` afterwards, since
@@ -136,12 +149,18 @@ You don't have to fix everything first.
 
 ```console
 $ zigdep --update-baseline build.zig src
-zigdep: wrote deprecated.baseline: 98 uses of deprecated names in 31 files
+src/main.zig:5:21: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+zigdep: wrote deprecated.baseline: 4 uses of deprecated names in 2 files
+$ echo 'pub const at = std.mem.indexOfScalar(u8, "a b", 32);' >> src/text.zig
 $ zigdep --check build.zig src
-src/text.zig:12:20: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
-src/text.zig:40:22: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+src/main.zig:5:21: removed: std.io.getStdOut was removed in 0.15.1, use std.Io.File.stdout
+src/text.zig:5:25: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
+src/text.zig:22:24: deprecated: std.mem.indexOfScalar, use std.mem.findScalar
 zigdep: src/text.zig: 2 uses of std.mem.indexOfScalar, and deprecated.baseline holds 1
 ```
+
+A baseline holds deprecated names. One that is gone, as
+`std.io.getStdOut` is here, is reported until it is changed.
 
 **Or check only the lines a change touched:**
 
@@ -180,7 +199,7 @@ $ zigdep list std.Build.Step.Run
 std.Build.Step.Run.StdIo.zig_test -> std.Build.Step.Run.StdIo.protocol
 std.Build.Step.Run.addArtifactArg -> std.Build.Step.Run.addArtifactArg2
 std.Build.Step.Run.addDecoratedDirectoryArg -> std.Build.Step.Run.addDirectoryArg2
-(twelve more)
+...
 $ zigdep explain std.builtin.OptimizeMode std.mem.split
 std.builtin.OptimizeMode: deprecated in Zig 0.17.1
   use: std.lang.Optimize

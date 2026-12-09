@@ -80,6 +80,9 @@ pub fn build(b: *std.Build) void {
     const test_options = b.addOptions();
     test_options.addOption([]const u8, "zig_exe", b.graph.zig_exe);
     test_options.addOptionPath("zigdep_exe", exe.getEmittedBin());
+    // The Zig the README's console blocks are written for: under another,
+    // the test that runs them is skipped.
+    test_options.addOption([]const u8, "minimum_zig_version", zon.minimum_zig_version);
     // `zig build test -Dupdate`: a golden list that no longer matches is
     // rewritten to what zigdep reads, to be read as a diff before it is
     // committed.
