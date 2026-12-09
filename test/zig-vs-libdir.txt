@@ -6,7 +6,13 @@
 0.13.0 > std/os/uefi/protocol/file.zig:29:27: deprecated: std.io.Writer
 0.14.0 > std/os/uefi/protocol/file.zig:28:27: deprecated: std.io.Reader
 0.14.0 > std/os/uefi/protocol/file.zig:29:27: deprecated: std.io.Writer
+0.14.0 > std/zig/AstRlAnnotate.zig:37:30: deprecated: std.hash_map.HashMapUnmanaged
 0.14.1 > std/os/uefi/protocol/file.zig:28:27: deprecated: std.io.Reader
 0.14.1 > std/os/uefi/protocol/file.zig:29:27: deprecated: std.io.Writer
+0.14.1 > std/zig/AstRlAnnotate.zig:37:30: deprecated: std.hash_map.HashMapUnmanaged
 0.15.1 > std/crypto/scrypt.zig:307:22: deprecated: std.io.fixedBufferStream
+0.15.1 > std/zig/AstRlAnnotate.zig:37:30: deprecated: std.hash_map.HashMapUnmanaged
 0.15.2 > std/crypto/scrypt.zig:307:22: deprecated: std.io.fixedBufferStream
+0.15.2 > std/zig/AstRlAnnotate.zig:37:30: deprecated: std.hash_map.HashMapUnmanaged
+0.16.0 > std/Build/Cache.zig:328:20: deprecated: std.array_hash_map.Custom
+0.16.0 > std/zig/AstRlAnnotate.zig:37:30: deprecated: std.hash_map.HashMapUnmanaged

@@ -26,6 +26,11 @@
 #   --zig-lib-dir only: a name bound to a path the std read does not
 #   have is not followed under --zig, as docs/zig-versions.md says
 #   (decided in t65).
+# - default initialization as a field's default in std's own source
+#   (std/zig/AstRlAnnotate.zig, std/Build/Cache.zig), --zig-lib-dir only,
+#   for 0.14.0 to 0.16.0: those releases mark it, and --zig-lib-dir is
+#   right. --zig X says nothing of it for a release before 0.17, as the
+#   overlay's usage entries are 0.17's (t79, which takes these lines out).
 #
 # Needs zig (the one that builds zigdep, whose std --zig reads), jq and
 # _std/. Exit 0 when every release gives what the list holds, 1 when one
