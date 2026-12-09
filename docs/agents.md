@@ -1,3 +1,8 @@
+---
+title: For AI agents
+nav_order: 6
+---
+
 # zigdep for AI agents
 
 A model writes the Zig it learned, and the Zig it learned is older than
@@ -31,7 +36,8 @@ takes about a second a run, a release build about 0.13 s, and 0.23 s when
 it has a finding to print (an M-series Mac, Zig 0.17.1).
 
 Save the script below as `.claude/hooks/zigdep.sh` in the project and make
-it executable (`chmod +x`). It is [scripts/claude-hook.sh](../scripts/claude-hook.sh)
+it executable (`chmod +x`). It is
+[scripts/claude-hook.sh](https://github.com/kmoneil/zigdep/blob/main/scripts/claude-hook.sh)
 in zigdep's repository, and the tests run it.
 
 ```sh

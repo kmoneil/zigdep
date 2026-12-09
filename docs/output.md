@@ -1,3 +1,8 @@
+---
+title: Output
+nav_order: 5
+---
+
 # What zigdep writes
 
 Reports go to stdout, in one of three forms, the same reports in the same

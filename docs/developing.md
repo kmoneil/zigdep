@@ -1,3 +1,8 @@
+---
+title: Developing
+nav_order: 8
+---
+
 # Developing zigdep
 
 Zig 0.17.1, no dependencies. `zig build test` runs the tests, `zig fmt
