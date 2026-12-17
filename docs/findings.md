@@ -80,7 +80,9 @@ CI workflow, is not seen.
 ## Default initialization, and hints from std's source
 
 `T{}` or `.{}` is reported for the types std says are to be made with
-`.empty` or `.init`, as a field's default too:
+`.empty` or `.init`, as a field's default too. Which types those are is
+the Zig's to say: none before 0.14, and under `--zig 0.15.2`, those 0.15.2
+names:
 
 ```
 src/map.zig:13:13: deprecated: std.hash_map.HashMapUnmanaged: default initialization is deprecated, use .empty

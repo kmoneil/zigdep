@@ -585,11 +585,49 @@ test "--zig: a path the std read lacks, judged as one that resolves" {
     , buffer.written());
 }
 
-test "the overlay's usage: not where the std read lacks what it says to use" {
+test "--zig: default initialization as each release from 0.14 marks it" {
+    const history_zig = @import("history.zig");
     const gpa = std.testing.allocator;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
-    // A std from before `.empty`, named by its directory: no version.
+    var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text =
+        \\pub const hash_map = struct {
+        \\    pub fn HashMapUnmanaged() type {
+        \\        return struct {
+        \\            pub const empty: @This() = .{};
+        \\        };
+        \\    }
+        \\};
+        \\
+    }} });
+    defer index.deinit();
+    const source = "const std = @import(\"std\");\nvar m: std.hash_map.HashMapUnmanaged() = .{};\n";
+    const spans = [_]history_zig.Span{.{ .first = 0, .last = 3 }};
+    const table: history_zig.Table = .{ .releases = &.{ "0.13.0", "0.14.1", "0.15.2", "0.16.0" }, .entries = &.{
+        .{ .path = "std.hash_map.HashMapUnmanaged", .spans = &spans },
+    } };
+    // Read with a 0.17.1, judged against each: 0.13.0 does not mark it.
+    for (0..table.releases.len) |release| {
+        var world = (try World.init(arena_state.allocator(), &index, null)).?;
+        world.zig_version = parseVersion("0.17.1");
+        world.judgeAgainst(table, @intCast(release));
+        var buffer: Writer.Allocating = .init(gpa);
+        defer buffer.deinit();
+        var out: report.Out = .init(&buffer.writer, .text);
+        _ = try checkSource(gpa, "a.zig", source, &world, .{}, &out);
+        try std.testing.expectEqualStrings(if (release == 0)
+            ""
+        else
+            "a.zig:2:42: deprecated: std.hash_map.HashMapUnmanaged: default initialization is deprecated, use .empty\n", buffer.written());
+    }
+}
+
+test "--zig: the overlay's usage, not where the std read lacks what it says to use" {
+    const history_zig = @import("history.zig");
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    // A std from before `.empty`, read to judge against a 0.17.1.
     var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text =
         \\pub const array_hash_map = struct {
         \\    pub fn Custom() type {
@@ -599,7 +637,12 @@ test "the overlay's usage: not where the std read lacks what it says to use" {
         \\
     }} });
     defer index.deinit();
+    const spans = [_]history_zig.Span{.{ .first = 0, .last = 0 }};
+    const table: history_zig.Table = .{ .releases = &.{"0.17.1"}, .entries = &.{
+        .{ .path = "std.array_hash_map.Custom", .spans = &spans },
+    } };
     var world = (try World.init(arena_state.allocator(), &index, null)).?;
+    world.judgeAgainst(table, 0);
     var buffer: Writer.Allocating = .init(gpa);
     defer buffer.deinit();
     var out: report.Out = .init(&buffer.writer, .text);
