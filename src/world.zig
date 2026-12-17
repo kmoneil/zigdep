@@ -142,13 +142,19 @@ pub const World = struct {
     pub fn usageOf(world: *World, container: ContainerId) Index.Error!?overlay.Usage {
         if (world.usage == null) {
             var map: std.AutoHashMapUnmanaged(ContainerId, overlay.Usage) = .empty;
-            // The release judged against: with --zig, not the std read.
-            for (try overlay.usageFor(world.arena, overlay.data, world.judgedVersion())) |entry| {
+            // The release judged against: with --zig, not the std read. A
+            // std named by its directory says no version, and is taken for
+            // the newest whose entries all hold in it.
+            const entries = if (world.judgedVersion()) |version|
+                try overlay.usageFor(world.arena, overlay.data, version)
+            else
+                try overlay.usageGuessed(world, overlay.data);
+            for (entries) |entry| {
                 const id = try overlay.resolve(world, entry.path) orelse continue;
                 const deprecated_for = try world.index.leadsTo(id) orelse continue;
-                // Only where the std read has what it says to use: a std
-                // named by its directory says no version, and one from
-                // before `.empty` must not be told to write it.
+                // Only where the std read has what it says to use: under
+                // --zig, one from before `.empty` must not be told to
+                // write it.
                 if (std.mem.cutPrefix(u8, entry.use, ".")) |decl| {
                     if (world.index.member(deprecated_for, decl) == null) continue;
                 }

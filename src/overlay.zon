@@ -5,12 +5,32 @@
 // the releases of that Zig's minor.
 .{
     // A way of using a declaration that is itself fine: default
-    // initialization, `T{}` or `.{}` where the type is known.
+    // initialization, `T{}` or `.{}` where the type is known. Each that
+    // Zig's std marks so, from 0.14.0, the first to. Under `--zig` the
+    // path is looked up in the std read, a newer one as a rule, so it is
+    // one that release has and the newer ones keep: a name it is another
+    // name for counts (`std.ArrayHashMapUnmanaged`, where 0.14 marks
+    // `std.array_hash_map.ArrayHashMapUnmanaged`, which 0.16 took out). A
+    // std of no version is taken for the newest Zig all of whose entries
+    // hold in it (overlay.usageGuessed).
     .usage = .{
         .{ .zig = "0.17.1", .path = "std.array_hash_map.Custom", .use = ".empty", .source = "std/array_hash_map.zig:69" },
         .{ .zig = "0.17.1", .path = "std.enums.EnumMap", .use = ".empty", .source = "std/enums.zig:424" },
         .{ .zig = "0.17.1", .path = "std.hash_map.HashMapUnmanaged", .use = ".empty", .source = "std/hash_map.zig:505" },
         .{ .zig = "0.17.1", .path = "std.heap.ArenaAllocator.State", .use = ".init", .source = "std/heap/ArenaAllocator.zig:16" },
+        .{ .zig = "0.16.0", .path = "std.array_hash_map.Custom", .use = ".empty", .source = "std/array_hash_map.zig:70" },
+        .{ .zig = "0.16.0", .path = "std.array_list.Aligned", .use = ".empty", .source = "std/array_list.zig:569" },
+        .{ .zig = "0.16.0", .path = "std.hash_map.HashMapUnmanaged", .use = ".empty", .source = "std/hash_map.zig:504" },
+        .{ .zig = "0.16.0", .path = "std.heap.ArenaAllocator.State", .use = ".init", .source = "std/heap/ArenaAllocator.zig:16" },
+        .{ .zig = "0.16.0", .path = "std.heap.DebugAllocator", .use = ".init", .source = "std/heap/debug_allocator.zig:162" },
+        .{ .zig = "0.15.2", .path = "std.ArrayHashMapUnmanaged", .use = ".empty", .source = "std/array_hash_map.zig:519" },
+        .{ .zig = "0.15.2", .path = "std.array_list.Aligned", .use = ".empty", .source = "std/array_list.zig:599" },
+        .{ .zig = "0.15.2", .path = "std.hash_map.HashMapUnmanaged", .use = ".empty", .source = "std/hash_map.zig:504" },
+        .{ .zig = "0.15.2", .path = "std.heap.DebugAllocator", .use = ".init", .source = "std/heap/debug_allocator.zig:172" },
+        .{ .zig = "0.14.1", .path = "std.ArrayHashMapUnmanaged", .use = ".empty", .source = "std/array_hash_map.zig:519" },
+        .{ .zig = "0.14.1", .path = "std.ArrayListAlignedUnmanaged", .use = ".empty", .source = "std/array_list.zig:613" },
+        .{ .zig = "0.14.1", .path = "std.hash_map.HashMapUnmanaged", .use = ".empty", .source = "std/hash_map.zig:503" },
+        .{ .zig = "0.14.1", .path = "std.heap.DebugAllocator", .use = ".init", .source = "std/heap/debug_allocator.zig:172" },
     },
     // A hint for a deprecation std names no path to write for, or a note
     // that none is named anywhere (`hint` null): every one in the std of the

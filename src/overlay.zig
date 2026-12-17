@@ -11,14 +11,16 @@
 //!
 //! So that it cannot rot, the tests fail on an entry whose path does not
 //! resolve in that Zig's std, a usage entry std no longer marks so, a hint
-//! for a declaration std now names a rename for, and a marker with no word
-//! of std's own and no entry.
+//! for a declaration std now names a rename for, a marker with no word of
+//! std's own and no entry, and a way of using std marks with no entry.
+//! An older Zig's entries are held to its std where `_std/` has it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 const catalog = @import("catalog.zig");
 const index_zig = @import("index.zig");
+const Index = index_zig.Index;
 const DeclId = index_zig.DeclId;
 const World = @import("world.zig").World;
 
@@ -74,6 +76,53 @@ pub fn usageFor(arena: Allocator, overlay: Overlay, version: ?std.SemanticVersio
     return out.items;
 }
 
+/// The usage entries for the std `world` reads when its version is not
+/// known, as when it is named by its directory: those of the newest Zig
+/// all of whose entries hold in it, the std taken for that Zig's. Then it
+/// is told what that Zig would be, and not what a newer or an older one
+/// marks and it does not. None when no Zig's entries hold: a std from
+/// before std marked any.
+pub fn usageGuessed(world: *World, overlay: Overlay) Index.Error![]const Usage {
+    const arena = world.arena;
+    var versions: std.ArrayList(std.SemanticVersion) = .empty;
+    for (overlay.usage) |entry| {
+        const version = std.SemanticVersion.parse(entry.zig) catch continue;
+        for (versions.items) |seen| {
+            if (applies(entry.zig, seen)) break;
+        } else try versions.append(arena, version);
+    }
+    std.mem.sort(std.SemanticVersion, versions.items, {}, newerFirst);
+    for (versions.items) |version| {
+        const entries = try usageFor(arena, overlay, version);
+        for (entries) |entry| {
+            const id = try resolve(world, entry.path) orelse break;
+            if (!try marksUsage(world, id)) break;
+        } else return entries;
+    }
+    return &.{};
+}
+
+fn newerFirst(_: void, a: std.SemanticVersion, b: std.SemanticVersion) bool {
+    return a.order(b) == .gt;
+}
+
+/// Whether the std `world` reads marks a way of using `id` deprecated, on
+/// it or on what it is another name for: `std.ArrayHashMapUnmanaged` is
+/// `std.array_hash_map.ArrayHashMapUnmanaged`, which 0.15 marks.
+pub fn marksUsage(world: *World, id: DeclId) Index.Error!bool {
+    var at: ?DeclId = id;
+    // An alias of an alias, and so on: a few at most, and no cycle.
+    var left: usize = 8;
+    while (at) |decl| : (left -= 1) {
+        if (left == 0) return false;
+        if (try catalog.markerOf(world.arena, world.index, decl)) |marker| {
+            if (marker.class == .usage) return true;
+        }
+        at = try world.index.aliasOf(decl);
+    }
+    return false;
+}
+
 /// The declaration the std path `path` names in `world`, if it resolves.
 pub fn resolve(world: *World, path: []const u8) !?DeclId {
     const root = try world.root("std") orelse return null;
@@ -99,8 +148,7 @@ fn problems(world: *World, overlay: Overlay) ![]const []const u8 {
             try out.append(arena, try arena.print("{s}: not in this std", .{entry.path}));
             continue;
         };
-        const marker = try catalog.markerOf(arena, world.index, id);
-        if (marker == null or marker.?.class != .usage)
+        if (!try marksUsage(world, id))
             try out.append(arena, try arena.print("{s}: std no longer marks a way of using it deprecated", .{entry.path}));
     }
     for (overlay.hints) |entry| {
@@ -132,15 +180,25 @@ const TestStd = struct {
     fn init(t: *TestStd) !void {
         const test_options = @import("test_options");
         const zig_env = @import("zig_env.zig");
-        const gpa = std.testing.allocator;
-        const io = std.testing.io;
-        t.arena_state = .init(gpa);
-        const arena = t.arena_state.allocator();
-        const found = try zig_env.find(gpa, arena, io, .{ .zig_exe = test_options.zig_exe });
-        t.dir = try std.Io.Dir.cwd().openDir(io, found.std_dir, .{});
-        t.index = .init(gpa, .{ .dir = .{ .io = io, .dir = t.dir } });
-        t.world = (try World.init(arena, &t.index, null)).?;
+        t.arena_state = .init(std.testing.allocator);
+        errdefer t.arena_state.deinit();
+        const found = try zig_env.find(std.testing.allocator, t.arena_state.allocator(), std.testing.io, .{ .zig_exe = test_options.zig_exe });
+        try t.open(found.std_dir);
         t.world.zig_version = @import("check.zig").parseVersion(found.version.?);
+    }
+
+    /// Over the std in `std_dir`, of no version said.
+    fn initDir(t: *TestStd, std_dir: []const u8) !void {
+        t.arena_state = .init(std.testing.allocator);
+        errdefer t.arena_state.deinit();
+        try t.open(std_dir);
+    }
+
+    fn open(t: *TestStd, std_dir: []const u8) !void {
+        const io = std.testing.io;
+        t.dir = try std.Io.Dir.cwd().openDir(io, std_dir, .{});
+        t.index = .init(std.testing.allocator, .{ .dir = .{ .io = io, .dir = t.dir } });
+        t.world = (try World.init(t.arena_state.allocator(), &t.index, null)).?;
     }
 
     fn deinit(t: *TestStd) void {
@@ -150,13 +208,100 @@ const TestStd = struct {
     }
 };
 
-test "overlay.zon: every entry for this Zig holds to its std" {
+test "overlay.zon: every entry for this Zig holds to its std, which with no version said is taken for this Zig's" {
     var t: TestStd = undefined;
     try t.init();
     defer t.deinit();
     const found = try problems(&t.world, data);
     for (found) |problem| std.debug.print("overlay.zon: {s}\n", .{problem});
     try std.testing.expectEqual(0, found.len);
+    // As with --zig-lib-dir: not what another Zig marks and this one does
+    // not, and a Zig with none of its own is not told an older one's.
+    try expectSameUsage(try usageFor(t.world.arena, data, t.world.zig_version), try usageGuessed(&t.world, data));
+}
+
+test "overlay.zon: each Zig's usage entries hold in its own std, where _std/ has it" {
+    var held: usize = 0;
+    for (data.usage, 0..) |entry, i| {
+        // Each Zig once.
+        const first = for (data.usage[0..i]) |before| {
+            if (std.mem.eql(u8, before.zig, entry.zig)) break false;
+        } else true;
+        if (!first) continue;
+        // What tools/fetch-std put there; not in every checkout.
+        var path_buffer: [64]u8 = undefined;
+        const std_dir = try std.mem.print(&path_buffer, "_std/{s}/std", .{entry.zig});
+        var t: TestStd = undefined;
+        t.initDir(std_dir) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => |e| return e,
+        };
+        defer t.deinit();
+        const version = std.SemanticVersion.parse(entry.zig) catch unreachable;
+        t.world.zig_version = version;
+        const found = try problems(&t.world, .{ .usage = data.usage, .hints = &.{} });
+        for (found) |problem| std.debug.print("overlay.zon, _std/{s}: {s}\n", .{ entry.zig, problem });
+        try std.testing.expectEqual(0, found.len);
+        // A std of no version is taken for its own Zig, and no other.
+        t.world.zig_version = null;
+        try expectSameUsage(try usageFor(t.world.arena, data, version), try usageGuessed(&t.world, data));
+        held += 1;
+    }
+    if (held == 0) return error.SkipZigTest;
+}
+
+/// That `found` says what `expected` does, whichever Zig each is filed
+/// under: a Zig whose entries are another's would be told the same.
+fn expectSameUsage(expected: []const Usage, found: []const Usage) !void {
+    try std.testing.expectEqual(expected.len, found.len);
+    for (expected, found) |e, f| {
+        try std.testing.expectEqualStrings(e.path, f.path);
+        try std.testing.expectEqualStrings(e.use, f.use);
+    }
+}
+
+test "usageGuessed: a std of no version is taken for the newest Zig all of whose entries hold in it" {
+    const gpa = std.testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const overlay: Overlay = .{
+        .usage = &.{
+            .{ .zig = "0.1.0", .path = "std.Map", .use = ".empty", .source = "test" },
+            // 0.3 marks Set as well, which this std does not: it is no 0.3.
+            .{ .zig = "0.3.0", .path = "std.Map", .use = ".empty", .source = "test" },
+            .{ .zig = "0.3.0", .path = "std.Set", .use = ".empty", .source = "test" },
+            // By a name that is another for what is marked.
+            .{ .zig = "0.2.0", .path = "std.Alias", .use = ".empty", .source = "test" },
+        },
+        .hints = &.{},
+    };
+    const marked = "/// Default initialization of this struct is deprecated; use `.empty` instead.\n";
+    const rest =
+        \\pub fn Map() type {
+        \\    return struct {
+        \\        pub const empty: @This() = .{};
+        \\    };
+        \\}
+        \\pub const Alias = Map;
+        \\pub fn Set() type {
+        \\    return struct {
+        \\        pub const empty: @This() = .{};
+        \\    };
+        \\}
+        \\
+    ;
+    var index: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text = marked ++ rest }} });
+    defer index.deinit();
+    var world = (try World.init(arena_state.allocator(), &index, null)).?;
+    const found = try usageGuessed(&world, overlay);
+    try std.testing.expectEqual(1, found.len);
+    try std.testing.expectEqualStrings("0.2.0", found[0].zig);
+
+    // One that marks none: from before any of them.
+    var unmarked: Index = .init(gpa, .{ .memory = &.{.{ .path = "std.zig", .text = rest }} });
+    defer unmarked.deinit();
+    var before = (try World.init(arena_state.allocator(), &unmarked, null)).?;
+    try std.testing.expectEqual(0, (try usageGuessed(&before, overlay)).len);
 }
 
 test "problems: a stale entry of each kind is named" {
@@ -201,6 +346,27 @@ test "every deprecation in this std with no word of its own has an entry" {
         // `pub const ReleaseSafe: @This() = .safe;` says it by what it is.
         if (said or literalDecl(&t.world, entry.path)) continue;
         std.debug.print("overlay.zon: {s} is deprecated with no replacement and no reason, and has no hint or note\n", .{entry.path});
+        missing += 1;
+    }
+    try std.testing.expectEqual(0, missing);
+}
+
+test "every way of using a declaration this std marks deprecated has an entry for this Zig" {
+    // Or it goes unreported, as default initialization went before 0.17
+    // while the entries were 0.17's alone (t79).
+    var t: TestStd = undefined;
+    try t.init();
+    defer t.deinit();
+    const arena = t.world.arena;
+    const usage = try usageFor(arena, data, t.world.zig_version);
+    var missing: usize = 0;
+    for (try catalog.entries(arena, t.world.index, try t.world.paths())) |entry| {
+        if (entry.marker.class != .usage) continue;
+        const said = for (usage) |known| {
+            if (std.mem.eql(u8, known.path, entry.path)) break true;
+        } else false;
+        if (said) continue;
+        std.debug.print("overlay.zon: std marks a way of using {s} deprecated, and no usage entry for this Zig names it\n", .{entry.path});
         missing += 1;
     }
     try std.testing.expectEqual(0, missing);
